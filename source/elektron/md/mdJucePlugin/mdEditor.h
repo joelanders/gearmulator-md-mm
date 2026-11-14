@@ -161,8 +161,8 @@ namespace mdJucePlugin
 		void setKeyboardFunction(bool _pressed);
 		void refreshKeyboardFeedback(const std::string& id);
 		bool setPanelKey(int _keyCode, bool _pressed, juce::ModifierKeys _modifiers = {},
-			int _nativeKeyCode = -1);
-		bool releaseInactivePanelKeys(juce::ModifierKeys _modifiers);
+			int _nativeKeyCode = -1, bool _repeat = false);
+		bool releaseInactivePanelKeys(juce::ModifierKeys _modifiers, int _releasedNativeKeyCode = -1);
 		void queuePanelPulse(md::PanelControl _control, int _count = 1);
 		void servicePanelQueue();
 		void servicePanelNavigation();

@@ -1,20 +1,16 @@
 #import <AppKit/AppKit.h>
-#include <CoreGraphics/CoreGraphics.h>
 
 namespace mdJucePlugin
 {
-	int currentPanelNativeKeyCode()
+	int currentPanelNativeKeyCode(const bool _keyPress, bool* const _repeat)
 	{
 		NSEvent* event = [NSApp currentEvent];
-		return event != nil && [event type] == NSEventTypeKeyDown
-			? static_cast<int>([event keyCode]) : -1;
-	}
-
-	bool isPanelNativeKeyDown(const int _keyCode)
-	{
-		// Only query keys whose press was received by this editor. JUCE's macOS
-		// key cache is cleared on modifier changes, even while a key stays held.
-		return CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState,
-			static_cast<CGKeyCode>(_keyCode));
+		const auto type = [event type];
+		// JUCE can also report a release during key-down, for Command shortcuts
+		// and key equivalents whose view will not receive the actual key-up.
+		if(type != NSEventTypeKeyDown && (_keyPress || type != NSEventTypeKeyUp))
+			return -1;
+		if(_repeat) *_repeat = [event isARepeat];
+		return static_cast<int>([event keyCode]);
 	}
 }

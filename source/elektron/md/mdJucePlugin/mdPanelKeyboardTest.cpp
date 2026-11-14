@@ -28,6 +28,12 @@ namespace juceRmlUi
 
 namespace mdJucePlugin
 {
+#if JUCE_MAC
+	void initialiseTestPanelApplication();
+	void sendTestPanelKey(void* _nativeView, unsigned short _keyCode, unsigned short _character,
+		bool _down, bool _repeat, bool _command = false);
+#endif
+
 	struct EditorIdentityTestAccess
 	{
 		static void release(Editor& _editor, int _key) { _editor.setPanelKey(_key, false); }
@@ -124,6 +130,9 @@ int main()
 {
 	try
 	{
+#if JUCE_MAC
+		mdJucePlugin::initialiseTestPanelApplication();
+#endif
 		juce::ScopedJuceInitialiser_GUI gui;
 #if defined(MD_KEYBOARD_TEST_MM)
 		constexpr auto model = md::MachineModel::Monomachine;
@@ -907,6 +916,54 @@ int main()
 			require(midiDevice->messages.empty(), "MD track auto-repeat sent another SysEx");
 			release(trackKeys[i]);
 		}
+#endif
+#if JUCE_MAC
+		phase = "native trig hold with presentation polling";
+		const auto nativeKey = [&](unsigned short code, char character, bool down, bool repeat = false)
+		{
+			mdJucePlugin::sendTestPanelKey(peer->getNativeHandle(), code, character, down, repeat);
+		};
+		const auto poll = [&] { mdJucePlugin::EditorIdentityTestAccess::poll(*editor, 0); };
+		const auto expectPackets = [&](std::initializer_list<md::PanelPacket> packets, const char* message)
+		{
+			require(capture.drain() == std::vector<md::PanelPacket>(packets), message);
+		};
+
+		nativeKey(18, '1', true); // macOS virtual key for the number-row 1.
+		expectPackets({{0x20, 0x01}}, "native trig press did not reach the panel");
+		feedback("trigKey0", true);
+		poll();
+		expectPackets({}, "presentation poll released a native trig before key-up");
+		nativeKey(18, '1', true, true);
+		poll();
+		expectPackets({}, "AppKit auto-repeat produced another trig edge");
+		feedback("trigKey0", true);
+		nativeKey(19, '2', true);
+		expectPackets({{0x20, 0x03}}, "two native trigs were not held together");
+		nativeKey(18, '!', false); // The release may have a different character after Shift.
+		expectPackets({{0x20, 0x02}}, "native key-up released the wrong trig(s)");
+		feedback("trigKey0", false);
+		feedback("trigKey1", true);
+		nativeKey(19, '2', false);
+		expectPackets({{0x20, 0}}, "the last native trig did not release");
+		noKeyboardFeedback();
+
+		nativeKey(18, '1', true);
+		expectPackets({{0x20, 0x01}}, "a new native key-down did not retrigger the panel");
+		nativeKey(53, '\x1b', true); // Escape cancels the hold before the physical key-up.
+		expectPackets({{0x20, 0}}, "Escape did not cancel the native trig hold");
+		nativeKey(18, '1', true, true);
+		poll();
+		expectPackets({}, "AppKit auto-repeat restarted a cancelled hold");
+		noKeyboardFeedback();
+		nativeKey(18, '1', false);
+		nativeKey(53, '\x1b', false);
+
+		// On macOS JUCE simulates a release inside a Command key-down callback.
+		// The navigation binding must not stick when the actual key-up is omitted.
+		mdJucePlugin::sendTestPanelKey(peer->getNativeHandle(), 123, juce::KeyPress::leftKey, true, false, true);
+		expectPackets({expected[0], {expected[0].row, 0}}, "JUCE's Command release left navigation held");
+		noKeyboardFeedback();
 #endif
 		panel->removeFromDesktop();
 		std::puts("Panel keyboard bindings, visual feedback, mouse chords, repeat and focus release passed.");

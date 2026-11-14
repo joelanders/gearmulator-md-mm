@@ -89,9 +89,6 @@ createJucePlugin(mmJucePlugin "Gearmulator MM" TRUE "Tmno" mmJucePlugin_BinaryDa
 # deadline. Keep the input selectable, but start new standalone configurations
 # with output only.
 foreach(plugin_target mdJucePlugin mmJucePlugin)
-	if(APPLE)
-		target_link_libraries(${plugin_target} PRIVATE "-framework CoreGraphics")
-	endif()
 	target_compile_definitions(${plugin_target} PUBLIC
 		JUCE_STANDALONE_PLUGIN_AUTO_OPEN_AUDIO_INPUT=0
 		JUCE_VST3_EMULATE_MIDI_PC_WITH_PROGRAMS=1)
@@ -122,6 +119,9 @@ target_compile_definitions(mmJucePlugin PRIVATE MD_JUCEPLUGIN_MONOMACHINE=1)
 if(BUILD_TESTING)
 	foreach(product md mm)
 		add_executable(${product}PanelKeyboardTest mdPanelKeyboardTest.cpp)
+		if(APPLE)
+			target_sources(${product}PanelKeyboardTest PRIVATE mdPanelKeyboardTest_mac.mm)
+		endif()
 		if(product STREQUAL "mm")
 			target_compile_definitions(${product}PanelKeyboardTest PRIVATE MD_KEYBOARD_TEST_MM=1)
 		endif()

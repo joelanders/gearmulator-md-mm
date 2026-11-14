@@ -47,8 +47,7 @@
 namespace mdJucePlugin
 {
 #if JUCE_MAC
-	int currentPanelNativeKeyCode();
-	bool isPanelNativeKeyDown(int _keyCode);
+	int currentPanelNativeKeyCode(bool _keyPress, bool* _repeat = nullptr);
 #endif
 	namespace
 	{
@@ -1052,18 +1051,24 @@ namespace mdJucePlugin
 		if(!keyboardFunctionModifiers(modifiers))
 			setKeyboardFunction(false); // Also reconcile unbound/host shortcuts after a missed modifier event.
 		// Intercept before RmlUi uses arrows on a focused knob or Enter on the
-		// last mouse target. Record the native key so modifier changes cannot
-		// interrupt a hold on macOS (JUCE clears its key cache on those changes).
+		// last mouse target. Record the native key so key-up can release the
+		// original binding even after a modifier changes the reported character.
 		int nativeKeyCode = -1;
+		bool repeat = false;
 #if JUCE_MAC
-		nativeKeyCode = currentPanelNativeKeyCode();
+		nativeKeyCode = currentPanelNativeKeyCode(true, &repeat);
 #endif
-		return setPanelKey(_key.getKeyCode(), true, modifiers, nativeKeyCode);
+		return setPanelKey(_key.getKeyCode(), true, modifiers, nativeKeyCode, repeat);
 	}
 
 	bool Editor::keyStateChanged(const bool _isKeyDown, juce::Component*)
 	{
-		return !_isKeyDown && releaseInactivePanelKeys(juce::ModifierKeys::getCurrentModifiersRealtime());
+		if(_isKeyDown) return false;
+		int releasedNativeKeyCode = -1;
+#if JUCE_MAC
+		releasedNativeKeyCode = currentPanelNativeKeyCode(false);
+#endif
+		return releaseInactivePanelKeys(juce::ModifierKeys::getCurrentModifiersRealtime(), releasedNativeKeyCode);
 	}
 
 	void Editor::refreshKeyboardFeedback(const std::string& id)
@@ -1084,11 +1089,14 @@ namespace mdJucePlugin
 	}
 
 	bool Editor::setPanelKey(const int _rawKeyCode, const bool _pressed,
-		const juce::ModifierKeys _modifiers, const int _nativeKeyCode)
+		const juce::ModifierKeys _modifiers, const int _nativeKeyCode, const bool _repeat)
 	{
 		const auto keyCode = panelKeyCode(_rawKeyCode);
 		const auto held = std::find_if(m_keyboardPanelKeys.begin(), m_keyboardPanelKeys.end(),
-			[keyCode](const KeyboardPanelKey& _key) { return _key.keyCode == keyCode; });
+			[keyCode, _nativeKeyCode](const KeyboardPanelKey& _key)
+			{
+				return _key.keyCode == keyCode || (_nativeKeyCode >= 0 && _key.nativeKeyCode == _nativeKeyCode);
+			});
 		if(!_pressed)
 		{
 			if(held == m_keyboardPanelKeys.end()) return false;
@@ -1170,6 +1178,9 @@ namespace mdJucePlugin
 			}
 		}
 		if(!packet && track < 0 && page < 0) return false;
+		// Consume repeats of a bound key even after Escape or focus loss cleared
+		// its hold. An autorepeat is never the start of a new panel press.
+		if(_repeat) return true;
 		// Once a hardware button claims Shift, FUNCTION belongs to Shift itself.
 		// Releasing TEMPO (or any other target) must not interrupt a series of taps.
 		if(keyCode != g_functionKey && packet && keyboardFunctionModifiers(_modifiers))
@@ -1190,7 +1201,7 @@ namespace mdJucePlugin
 		return true;
 	}
 
-	bool Editor::releaseInactivePanelKeys(const juce::ModifierKeys _modifiers)
+	bool Editor::releaseInactivePanelKeys(const juce::ModifierKeys _modifiers, const int _releasedNativeKeyCode)
 	{
 		if(m_keyboardPanelKeys.empty()) return false;
 		if(!panelKeyboardAllowed() || !getRmlComponent()->hasKeyboardFocus(true))
@@ -1202,12 +1213,16 @@ namespace mdJucePlugin
 		for(auto i = m_keyboardPanelKeys.size(); i-- > 0;)
 		{
 			const auto& key = m_keyboardPanelKeys[i];
-			bool down = key.keyCode == g_functionKey
-				? keyboardFunctionModifiers(_modifiers)
-				: juce::KeyPress::isKeyCurrentlyDown(key.keyCode);
-#if JUCE_MAC
-			if(key.nativeKeyCode >= 0) down = isPanelNativeKeyDown(key.nativeKeyCode);
-#endif
+			// AppKit can deliver a key that is absent from Quartz's session state,
+			// and JUCE clears its Mac key cache on modifier changes. Only the
+			// matching native key-up or cancellation may end a native hold.
+			bool down;
+			if(key.keyCode == g_functionKey)
+				down = keyboardFunctionModifiers(_modifiers);
+			else if(key.nativeKeyCode >= 0)
+				down = key.nativeKeyCode != _releasedNativeKeyCode;
+			else
+				down = juce::KeyPress::isKeyCurrentlyDown(key.keyCode);
 			if(!down)
 			{
 				setPanelKey(key.keyCode, false);
@@ -2955,8 +2970,8 @@ namespace mdJucePlugin
 			return;
 
 		const auto nowMilliseconds = juce::Time::getMillisecondCounterHiRes();
-		// Hosts can miss a native key-up. Only release existing holds here; never
-		// start a panel press from keys used in another window or application.
+		// Reconcile modifiers, non-native holds and focus without starting a
+		// press from keys used in another window or application.
 		const auto modifiers = juce::ModifierKeys::getCurrentModifiersRealtime();
 		releaseInactivePanelKeys(modifiers);
 		if(!modifiers.isShiftDown())
