@@ -1,5 +1,6 @@
 #include "mdEditor.h"
 
+#include "mdComputerKeyboard.h"
 #include "mdController.h"
 #include "mdPanelAffordances.h"
 #include "mdPluginProcessor.h"
@@ -342,6 +343,7 @@ namespace mdJucePlugin
 	void Editor::create()
 	{
 		jucePluginEditorLib::Editor::create();
+		applyComputerKeyboard();
 		if(auto* const panel = getRmlComponent())
 			panel->addKeyListener(this);
 
@@ -587,6 +589,19 @@ namespace mdJucePlugin
 	{
 		m_lcdInteractionInputChanged = true;
 		updateLcdInteractionState();
+	}
+
+	bool Editor::isStandalone() const
+	{
+		return getProcessor().wrapperType == juce::AudioProcessor::wrapperType_Standalone;
+	}
+
+	void Editor::applyComputerKeyboard()
+	{
+		const auto standalone = isStandalone();
+		m_computerKeyboardEnabled = getProcessor().getConfig().getBoolValue(
+			computerKeyboard::configKey(standalone), computerKeyboard::defaultEnabled(standalone));
+		// Switched off: the presentation timer's reconciliation lets go of held keys.
 	}
 
 	void Editor::createButtons()
@@ -1007,7 +1022,8 @@ namespace mdJucePlugin
 	bool Editor::panelKeyboardAllowed()
 	{
 		auto* const panel = getRmlComponent();
-		if(!panel || settingsOpened() || panel->isCurrentlyBlockedByAnotherModalComponent())
+		if(!m_computerKeyboardEnabled || !panel || settingsOpened()
+			|| panel->isCurrentlyBlockedByAnotherModalComponent())
 			return false;
 
 		juceRmlUi::RmlInterfaces::ScopedAccess access(*panel);

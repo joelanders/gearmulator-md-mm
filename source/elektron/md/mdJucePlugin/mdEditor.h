@@ -83,6 +83,8 @@ namespace mdJucePlugin
 		uint8_t getMachineBaseChannel() const;
 		void applyPixelPerfectPanel();
 		void applyLcdInteraction();
+		void applyComputerKeyboard();
+		bool isStandalone() const;
 		void loadInstalledFactoryStorage();
 		void chooseStorageImage();
 		void restorePreviousStorage();
@@ -258,6 +260,7 @@ namespace mdJucePlugin
 		// Once Shift is used for a mouse gesture, reserve it for that gesture
 		// until released; keyboard targets must not add an implicit FUNCTION.
 		bool m_mouseOwnsShift = false;
+		bool m_computerKeyboardEnabled = false;	// see computerKeyboard::configKey
 		juceRmlUi::ElemButton* m_patternBankButton = nullptr;
 		std::optional<md::PanelPacket> m_patternBankPacket;
 		Rml::Element* m_panelGestureElement = nullptr;

@@ -15,6 +15,7 @@ endif()
 add_compile_definitions(MDMM_DIAGNOSTICS_REVISION="${MDMM_DIAGNOSTICS_REVISION}")
 
 set(SOURCES
+	mdComputerKeyboard.h
 	mdController.cpp mdController.h
 	mdEditor.cpp mdEditor.h
 	mdFrontPanelPresentation.h

@@ -36,6 +36,16 @@
 	<label>Works on synthesis parameter screens. Menus, empty cells, and other LCD controls remain inert.</label>
 
 	<settingsspacer1/>
+	<h1>Computer Keyboard</h1>
+	<settingsspacer1/>
+	<div id="btComputerKeyboard" class="settings-checkboxwithlabel">
+		<button id="button" class="settings-checkbox"/>
+		<label>Operate the front panel from the computer keyboard</label>
+	</div>
+	<settingsspacer1/>
+	<label>Number row and QWERTYUI are the trigs, arrows, Return and Backspace navigate, Shift adds FUNCTION. The standalone app and the plug-ins have separate switches; plug-ins start with it off, because a DAW uses Space, the arrows and letters for its own shortcuts. The full key map is in doc/md_mm_computer_keyboard.md on GitHub.</label>
+
+	<settingsspacer1/>
 	<h1>Machine Storage</h1>
 	<settingsspacer1/>
 	<label>Load a complete 1 MiB storage image. Content is not bundled; the Factory button remembers the file you choose. Ordinary source files are never modified.</label>

@@ -1,5 +1,6 @@
 #include "mdEditor.h"
 #include "mdPluginEditorState.h"
+#include "mdComputerKeyboard.h"
 #include "mdPluginProcessor.h"
 #include "juceRmlUi/juceRmlComponent.h"
 #include "juceRmlUi/rmlInterfaces.h"
@@ -151,6 +152,8 @@ int main()
 		KeyboardTestProcessor processor(model,
 			mdJucePlugin::AudioPluginAudioProcessor::EphemeralConfig{std::string{}}, false);
 		processor.setForceSoftwareRendererForSession(true);
+		// This processor is not the standalone wrapper, where the keyboard starts switched on.
+		processor.getConfig().setValue(mdJucePlugin::computerKeyboard::pluginConfigKey, true);
 		auto& state = static_cast<mdJucePlugin::PluginEditorState&>(processor.getOrCreateEditorState());
 		auto* editor = dynamic_cast<mdJucePlugin::Editor*>(state.getEditor());
 		require(editor != nullptr, "editor missing");
@@ -965,6 +968,18 @@ int main()
 		expectPackets({expected[0], {expected[0].row, 0}}, "JUCE's Command release left navigation held");
 		noKeyboardFeedback();
 #endif
+		// Switched off, as in a plug-in by default: the host gets the keys and the panel sees nothing.
+		phase = "keyboard switched off";
+		capture.drain();
+		processor.getConfig().setValue(mdJucePlugin::computerKeyboard::pluginConfigKey, false);
+		editor->applyComputerKeyboard();
+		require(!peer->handleKeyPress(juce::KeyPress('1', juce::ModifierKeys(), 0)),
+			"a switched-off keyboard still consumed a trig key");
+		require(!peer->handleKeyPress(juce::KeyPress(juce::KeyPress::spaceKey, juce::ModifierKeys(), 0)),
+			"a switched-off keyboard still consumed Space");
+		require(capture.drain().empty(), "a switched-off keyboard still pressed a panel button");
+		noKeyboardFeedback();
+
 		panel->removeFromDesktop();
 		std::puts("Panel keyboard bindings, visual feedback, mouse chords, repeat and focus release passed.");
 		return 0;
