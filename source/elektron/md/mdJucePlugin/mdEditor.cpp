@@ -224,6 +224,10 @@ namespace mdJucePlugin
 		, m_model(dynamic_cast<const AudioPluginAudioProcessor&>(_processor).getModel())
 		, m_panelRows(dynamic_cast<AudioPluginAudioProcessor&>(_processor).getPanelRows()
 			.port(md::PanelInputSource::Mouse))
+		, m_keyboardPanelRows(dynamic_cast<AudioPluginAudioProcessor&>(_processor).getPanelRows()
+			.port(md::PanelInputSource::Keyboard))
+		, m_navigationRows(dynamic_cast<AudioPluginAudioProcessor&>(_processor).getPanelRows()
+			.port(md::PanelInputSource::Navigation))
 	{
 		juce::Desktop::getInstance().addFocusChangeListener(this);
 	}
@@ -989,12 +993,12 @@ namespace mdJucePlugin
 	{
 		while(!m_keyboardPanelKeys.empty())
 			setPanelKey(m_keyboardPanelKeys.back().keyCode, false);
-		const auto navigationPress = m_navigationPress;
 		m_navigationPress.reset();
 		for(uint8_t row = 0x20; row <= 0x26; ++row)
 		{
-			if(m_panelRows.mask(row) == 0)
+			if(m_panelRows.mask(row) == 0 && m_navigationRows.mask(row) == 0)
 				continue;
+			(void)m_navigationRows.releaseRow(row);
 			const auto combined = m_panelRows.releaseRow(row);
 			(void)sendPanelEvent(combined.row, combined.mask);
 		}
@@ -1108,10 +1112,11 @@ namespace mdJucePlugin
 			// released first. Aliases (K/Space) must also own a row bit separately.
 			m_keyboardPanelRows.reset();
 			for(const auto& key : m_keyboardPanelKeys)
-				if(key.packet) m_keyboardPanelRows.press(*key.packet);
+				if(key.packet) (void)m_keyboardPanelRows.press(*key.packet);
 			if(packet)
 			{
-				(void)sendPanelEvent(packet->row, m_panelRows.mask(packet->row));
+				const auto combined = m_keyboardPanelRows.combined(packet->row);
+				(void)sendPanelEvent(combined.row, combined.mask);
 				if(getModel() == md::MachineModel::Monomachine && packet->row <= 0x21)
 					releasePatternBankLatch();
 			}
@@ -1189,8 +1194,8 @@ namespace mdJucePlugin
 		refreshKeyboardFeedback(m_keyboardPanelKeys.back().feedbackId);
 		if(packet)
 		{
-			m_keyboardPanelRows.press(*packet);
-			(void)sendPanelEvent(packet->row, m_panelRows.mask(packet->row));
+			const auto combined = m_keyboardPanelRows.press(*packet);
+			(void)sendPanelEvent(combined.row, combined.mask);
 		}
 		else if(track >= 0)
 			selectMachinedrumTrack(track);
@@ -1265,9 +1270,10 @@ namespace mdJucePlugin
 		{
 			// Direct page/mode selection uses unmodified panel presses. A queued
 			// SYNTHESIS press under FUNCTION, for example, would open the MD LFO.
+			// Any source counts, panel MIDI included.
 			const auto held = [this](const md::PanelPacket& p)
 			{
-				return ((m_keyboardPanelRows.mask(p.row) | m_panelRows.mask(p.row)) & p.mask) != 0;
+				return (m_panelRows.combined(p.row).mask & p.mask) != 0;
 			};
 			const auto function = md::panelPacket(getModel(), md::PanelControl::Function);
 			if((function && held(*function)) || held(step.packet)) return;
@@ -1277,7 +1283,8 @@ namespace mdJucePlugin
 		// The FIFO retains rejected row states for recovery. Keep that requested
 		// state authoritative during retries and clear it explicitly on cancellation.
 		m_navigationPress = step.press ? std::optional{step.packet} : std::nullopt;
-		if(!sendPanelEvent(step.packet.row, m_panelRows.mask(step.packet.row)))
+		const auto combined = step.press ? m_navigationRows.press(step.packet) : m_navigationRows.release(step.packet);
+		if(!sendPanelEvent(combined.row, combined.mask))
 			return;
 		m_panelSteps.pop_front();
 

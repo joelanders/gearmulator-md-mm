@@ -244,6 +244,9 @@ namespace mdJucePlugin
 		// Keyboard and mouse holds own their bits independently, including when
 		// both inputs hold the same control. The processor's PanelRowMixer combines them.
 		md::PanelRowMixer::Port m_keyboardPanelRows;	// the keyboard's share
+		// Queued pulses own their bits too, so a pulse's release keeps a mouse,
+		// keyboard or MIDI press of the same button down.
+		md::PanelRowMixer::Port m_navigationRows;
 		struct KeyboardPanelKey
 		{
 			int keyCode;
