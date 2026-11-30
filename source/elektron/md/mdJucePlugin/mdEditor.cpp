@@ -199,6 +199,25 @@ namespace mdJucePlugin
 		};
 		// Use the same model-specific packet/element bindings as the mouse. Direct
 		// track and page shortcuts have a printed label rather than a switch.
+		// RmlComponent reports a Shift or Ctrl change as a left Shift/Control key event, and any other
+		// modifier change as an unknown key.
+		bool isModifierKeyEvent(const Rml::Event& _event)
+		{
+			switch(juceRmlUi::helper::getKeyIdentifier(_event))
+			{
+			case Rml::Input::KI_UNKNOWN:
+			case Rml::Input::KI_LSHIFT:
+			case Rml::Input::KI_RSHIFT:
+			case Rml::Input::KI_LCONTROL:
+			case Rml::Input::KI_RCONTROL:
+			case Rml::Input::KI_LMETA:
+			case Rml::Input::KI_RMETA:
+				return true;
+			default:
+				return false;
+			}
+		}
+
 		std::string keyboardFeedbackId(md::MachineModel model, const std::optional<md::PanelPacket>& packet, int track, int page)
 		{
 			if(packet)
@@ -669,7 +688,7 @@ namespace mdJucePlugin
 			juceRmlUi::EventListener::Add(document, Rml::EventId::Keyup,
 				[this](const Rml::Event& _event)
 				{
-					if(juceRmlUi::helper::getKeyIdentifier(_event) == Rml::Input::KI_UNKNOWN)
+					if(isModifierKeyEvent(_event))
 						panelModifiersChanged(_event);
 					if(!juceRmlUi::helper::getKeyModAlt(_event))
 						releaseEncoderPress();
@@ -680,7 +699,7 @@ namespace mdJucePlugin
 			juceRmlUi::EventListener::Add(document, Rml::EventId::Keydown,
 				[this](Rml::Event& _event)
 				{
-					if(juceRmlUi::helper::getKeyIdentifier(_event) == Rml::Input::KI_UNKNOWN)
+					if(isModifierKeyEvent(_event))
 						panelModifiersChanged(_event);
 					if(juceRmlUi::helper::getKeyIdentifier(_event) != Rml::Input::KI_ESCAPE
 						|| (m_keyboardPanelKeys.empty()
