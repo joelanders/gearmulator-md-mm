@@ -851,8 +851,12 @@ int main()
 				noKeyboardFeedback();
 			}
 		// Rml popup focus and a native modal component must keep their keys.
-		peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey));
-		require(editor->settingsOpened(), "idle Escape lost the existing settings shortcut");
+		// With nothing held or open, Escape stays unhandled and goes to the host, which may use it to
+		// close the plug-in window.
+		require(!peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey)), "idle Escape was taken from the host");
+		require(!editor->settingsOpened(), "idle Escape opened settings");
+		editor->showSettings(true);
+		require(editor->settingsOpened(), "settings did not open");
 		peer->handleKeyPress(juce::KeyPress('1'));
 		require(capture.drain().empty(), "settings key reached the machine");
 		noKeyboardFeedback();
