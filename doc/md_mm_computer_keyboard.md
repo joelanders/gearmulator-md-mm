@@ -1,65 +1,68 @@
 # Computer keyboard (Machinedrum and Monomachine)
 
-The computer keyboard can operate the front panel while the panel window has keyboard focus.
-It is on by default in the standalone apps. In plug-ins it is off by default, because a DAW uses
-Space, the arrows and letters for its own shortcuts; switch it on in Settings > GUI > Computer
-Keyboard. The standalone apps and the plug-ins keep separate settings. In a DAW, the plug-in window
-needs keyboard focus, and some hosts must be told to send keys to the plug-in.
+The front panel can be played from the computer keyboard, with keys you choose. Nothing is bound at
+first. In Settings > Computer Keyboard, press Learn next to a control and then the key you want for
+it, or use "Learn all in order" to go through a whole section. Keys are learned as this computer
+reports them, so any keyboard layout works and nothing is assumed about which keys you want.
 
-The key map was written by nerazin (Stepan), following the useful parts of
-[Octemu's keyboard map](https://github.com/markandrus/octemu/blob/3adc0a8e59db4342ee105f937dc620a0039d5b58/src/main.c)
-and adapted to the buttons and pages these two machines have.
+## Where it works
 
-| Computer key | Machinedrum | Monomachine |
-| --- | --- | --- |
-| Left / Right / Down / Up | Arrow buttons | Same |
-| Return | YES | YES |
-| Backspace (Mac Delete / ⌫) | NO | NO |
-| Shift + a keyboard button | FUNCTION + that button | Same |
-| 1 2 3 4 5 6 7 8 | TRIG 1–8 | TRIG 1–8 |
-| Q W E R T Y U I | TRIG 9–16 | TRIG 9–16 |
-| Option/Alt + 1–6 | Select tracks 1–6 | Hold/select tracks 1–6 |
-| Option/Alt + 7–8 | Select tracks 7–8 | Unassigned |
-| Option/Alt + A S D F G H J K | Select tracks 9–16 | Unassigned |
-| J | RECORD | RECORD |
-| K or Space | PLAY | PLAY |
-| L | STOP | STOP |
-| Shift + J / K / L | FUNCTION + RECORD / PLAY / STOP (COPY / CLEAR / PASTE) | Same |
-| O | KIT | KIT/SONG SETUP |
-| P | PATTERN/SONG | SONG MODE |
-| N | SCALE | SCALE |
-| Backslash (\\) | TEMPO | TEMPO |
-| Hold Shift, tap backslash | Tap tempo | Tap tempo |
-| B | Bank group | Bank group |
-| Z X C V | Bank A/E, B/F, C/G, D/H | Same |
-| A S D | Synthesis, Effects, Routing pages | Synthesis, Amplification, Filter pages |
-| F G H ; | Unassigned | Effects, LFO 1, LFO 2, LFO 3 pages |
-| ] | SYNTHESIS / EFFECTS / ROUTING button | Next data page |
-| Shift + ] | FUNCTION + page button (LFO) | FUNCTION + next data page |
-| [ | Unassigned | Previous data page |
-| M | CLASSIC/EXTENDED | TRIG SELECT |
-| F1–F8 | Hold encoder switches A–H | Same |
-| Escape | Let go of held panel inputs; with nothing held it works as before (closes settings, or goes to the host) | Same |
-
-The letter and punctuation keys assume a US English layout. The upper Machinedrum tracks use the
-home row to avoid the macOS accent dead keys. On a Mac, Option is the Alt key, and Fn may be needed
-for F1–F8 when the function row is set to system controls.
+- It is on in the standalone apps. In plug-ins it starts off, because a DAW uses keys for its own
+  shortcuts; switch it on on the same settings page. The standalone apps and the plug-ins have
+  separate switches but share the keys.
+- The panel window needs keyboard focus. In a DAW, some hosts must be told to send keys to the
+  plug-in, and some keep certain keys for themselves.
+- Keys can be learned while the switch is off.
 
 ## How keys behave
 
-- A key holds its panel button for as long as it is down, like holding the hardware button. OS key
-  repeat does not press it again.
-- Shift alone does not press FUNCTION, so Shift-click still holds only the clicked button (for
-  parameter locks). Hold Shift and press a panel key to engage FUNCTION; it stays held between key
-  presses until Shift is released. For tap tempo, keep Shift down and tap backslash once per beat.
-- After a Shift-click, Shift stays reserved for the mouse until it is released.
-- The keys turn no encoders: hold a trig key (or F1–F8 for an encoder switch) and turn the encoder
-  with the mouse.
-- Each key keeps the binding it had when pressed, even if Shift or Option is released first.
+- A bound key holds its panel button for as long as it is down, like holding the hardware button.
+  OS key repeat does not press it again.
+- FUNCTION is a control like any other. Bind a key to it, hold that key and press another bound key
+  for FUNCTION combinations. For tap tempo, hold the FUNCTION key and tap the TEMPO key once per beat.
+- Shift does not add FUNCTION, and Shift-click works as before. A bound key pressed with Shift held
+  is still the same key. On Windows and Linux, a key whose character changes with Shift on your
+  layout may not match while Shift is held.
+- Keys you have not bound keep their usual job. Command and Control combinations stay with the
+  system and the host.
+- Escape cannot be bound. It lets go of held panel inputs; with nothing held it works as before
+  (it closes settings, or goes to the host). While learning, it cancels learning.
+- A key drives one control, and a control has one key. Learning a key that is bound elsewhere moves
+  it.
+- The data entry encoders' push switches can be bound. Turning encoders from the keyboard is not
+  supported: hold a key and turn the encoder with the mouse.
 - Keyboard, mouse and panel MIDI holds are independent: one letting go never releases another.
-- Held keys show on the panel like a mouse press. RECORD turns pale coral while held; the recording
-  LED still shows the machine's recording state.
+- Held keys show on the panel like a mouse press.
 - Switching to another window, opening settings, a dialog or a popup menu lets go of held keys, and
   those keep their normal keyboard handling.
-- Control and Command combinations are left to the system and the host, except the arrows, Return
-  and Backspace.
+- With the settings page open, "Last key" shows what each key you press would do, or that it is not
+  bound. If nothing shows up, the keys are not reaching the app.
+
+## The key file
+
+The keys are saved straight away, one file per machine, in the data folder that holds the `roms`
+folder: `computerKeyboard_Machinedrum.txt` and `computerKeyboard_Monomachine.txt`. It is plain text
+and can be passed to someone else. It works fully for someone on the same operating system and
+keyboard layout; from another operating system, letters and digits carry over. Replace the file while
+the app and any plug-ins are closed.
+
+```
+gearmulator-keys 1
+platform mac
+button Trigger1 49 18 1
+button Function 9 48 Tab
+push DataEntryA 63236 122 F1
+```
+
+Each line binds one control: `button` or `push`, the control's name, the key code, the native key
+code (macOS only, `-1` elsewhere) and the key's name as it was learned, which is only for display.
+Lines starting with `#` are comments. Lines that cannot be used, such as controls the machine does
+not have, are skipped.
+
+## Credits
+
+The keyboard hold handling, the panel feedback, the focus handling and the real-window tests are
+nerazin's (Stepan), from nerazin/gearmulator-md-mm-test, where they came with a fixed key map
+following [Octemu's](https://github.com/markandrus/octemu/blob/3adc0a8e59db4342ee105f937dc620a0039d5b58/src/main.c).
+Learned keys replace that map so that no keyboard layout is assumed; letting users choose their own
+keys follows joelanders/gearmulator-md-mm#91.
