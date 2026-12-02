@@ -24,6 +24,10 @@ namespace mdJucePlugin
 {
 	class Editor;
 
+	// How the settings pages name the panel's controls: "Trig 1", "Bank group", "Data entry A".
+	std::string panelControlLabel(md::PanelControl _control);
+	std::string panelEncoderLabel(md::PanelEncoder _encoder);
+
 	// The "Panel MIDI" settings page: the port, the channel, a live view of what
 	// the controller sends, and one row per control of this machine with Learn
 	// and Clear. Each machine has its own template and its own control list, so

@@ -8,7 +8,6 @@
 #include "RmlUi/Core/ComputedValues.h"
 #include "RmlUi/Core/ElementDocument.h"
 #include "synthLib/realtimeInstrumentation.h"
-#include "synthLib/device.h"
 #include "synthLib/plugin.h"
 
 #include <algorithm>
@@ -46,12 +45,6 @@ namespace mdJucePlugin
 		{
 			if(!e.m_panelSteps.empty() && e.m_panelSteps.front().press) e.m_panelSteps.pop_front();
 		}
-		static size_t heldKeys(Editor& _editor) { return _editor.m_keyboardPanelKeys.size(); }
-		static std::optional<int> page(Editor& _editor)
-		{
-			return _editor.getModel() == md::MachineModel::Machinedrum
-				? _editor.m_machinedrumDataPageTarget.target() : _editor.m_monomachineDataPageTarget.target();
-		}
 	};
 }
 
@@ -63,48 +56,6 @@ namespace
 	}
 
 	using Rows = std::array<uint8_t, 7>;
-	class KeyboardTestProcessor final : public mdJucePlugin::AudioPluginAudioProcessor
-	{
-	public:
-		using AudioPluginAudioProcessor::AudioPluginAudioProcessor;
-		void setTestDevice(std::unique_ptr<synthLib::Device> device)
-		{
-			// Match Processor::setDeviceType: Plugin deletes the previous device,
-			// but Processor retains ownership of the replacement's lifetime.
-			getPlugin().setDevice(device.get());
-			(void)m_device.release();
-			m_device = std::move(device);
-		}
-	};
-	class MidiCaptureDevice final : public synthLib::Device
-	{
-	public:
-		MidiCaptureDevice() : Device({}) {}
-		std::vector<std::vector<uint8_t>> messages;
-		float getSamplerate() const override { return 44100.0f; }
-		bool isValid() const override { return true; }
-		uint32_t getChannelCountIn() override { return 0; }
-		uint32_t getChannelCountOut() override { return 2; }
-#if SYNTHLIB_DEMO_MODE == 0
-		bool getState(std::vector<uint8_t>&, synthLib::StateType) override { return false; }
-		bool setState(const std::vector<uint8_t>&, synthLib::StateType) override { return false; }
-#endif
-		bool setDspClockPercent(uint32_t) override { return false; }
-		uint32_t getDspClockPercent() const override { return 100; }
-		uint64_t getDspClockHz() const override { return 100000000; }
-	private:
-		void readMidiOut(std::vector<synthLib::SMidiEvent>&) override {}
-		void processAudio(const synthLib::TAudioInputs&, const synthLib::TAudioOutputs& outputs, size_t count) override
-		{
-			for(int channel = 0; channel < 2; ++channel)
-				std::fill_n(outputs[channel], count, 0.0f);
-		}
-		bool sendMidi(const synthLib::SMidiEvent& event, std::vector<synthLib::SMidiEvent>&) override
-		{
-			if(!event.sysex.empty()) messages.emplace_back(event.sysex.begin(), event.sysex.end());
-			return true;
-		}
-	};
 	struct Capture
 	{
 		synthLib::RealtimeInstrumentation& instrumentation;
@@ -149,7 +100,7 @@ int main()
 		const std::array<int, 6> keys{{juce::KeyPress::leftKey, juce::KeyPress::rightKey,
 			juce::KeyPress::downKey, juce::KeyPress::upKey,
 			juce::KeyPress::returnKey, juce::KeyPress::backspaceKey}};
-		KeyboardTestProcessor processor(model,
+		mdJucePlugin::AudioPluginAudioProcessor processor(model,
 			mdJucePlugin::AudioPluginAudioProcessor::EphemeralConfig{std::string{}}, false);
 		processor.setForceSoftwareRendererForSession(true);
 		// This processor is not the standalone wrapper, where the keyboard starts switched on.
@@ -179,6 +130,41 @@ int main()
 		auto& context = *panel->getContext();
 		context.Update();
 		editor->getDocument()->Focus();
+
+		// Nothing is bound until learned. Install a map like one a user could make, close to nerazin's
+		// original layout, with FUNCTION on the backtick key.
+		using Target = mdJucePlugin::computerKeyboard::Target;
+		auto& keyMap = processor.getComputerKeyboard();
+		require(!keyMap.find('1', -1) && !keyMap.find(juce::KeyPress::leftKey, -1), "a new map was not empty");
+		constexpr int functionKey = '`';
+		{
+			struct Binding { int key; md::PanelControl control; };
+			std::vector<Binding> bindings = {
+				{juce::KeyPress::leftKey, md::PanelControl::Left}, {juce::KeyPress::rightKey, md::PanelControl::Right},
+				{juce::KeyPress::downKey, md::PanelControl::Down}, {juce::KeyPress::upKey, md::PanelControl::Up},
+				{juce::KeyPress::returnKey, md::PanelControl::Enter}, {juce::KeyPress::backspaceKey, md::PanelControl::Exit},
+				{'J', md::PanelControl::Record}, {'K', md::PanelControl::Play}, {'L', md::PanelControl::Stop},
+				{'O', md::PanelControl::Kit}, {'N', md::PanelControl::Scale}, {'\\', md::PanelControl::Tempo},
+				{'B', md::PanelControl::BankGroup}, {'Z', md::PanelControl::BankA}, {'X', md::PanelControl::BankB},
+				{'C', md::PanelControl::BankC}, {'V', md::PanelControl::BankD}, {functionKey, md::PanelControl::Function},
+#if defined(MD_KEYBOARD_TEST_MM)
+				{'P', md::PanelControl::SongEnable}, {'M', md::PanelControl::TrigSelect},
+				{'[', md::PanelControl::DataPageBackward}, {']', md::PanelControl::DataPageForward},
+				{'A', md::PanelControl::Track1}, {'S', md::PanelControl::Track2}, {'D', md::PanelControl::Track3},
+				{'F', md::PanelControl::Track4}, {'G', md::PanelControl::Track5}, {'H', md::PanelControl::Track6},
+#else
+				{'P', md::PanelControl::PatternSong}, {'M', md::PanelControl::ClassicExtended},
+				{']', md::PanelControl::SynthesisEffectsRouting},
+#endif
+			};
+			constexpr char trigs[] = "12345678QWERTYUI";
+			for(int i = 0; i < 16; ++i)
+				bindings.push_back({trigs[i], static_cast<md::PanelControl>(static_cast<int>(md::PanelControl::Trigger1) + i)});
+			for(const auto& binding : bindings)
+				keyMap.bind(Target::button(binding.control), {binding.key, -1, "test"});
+			for(int i = 0; i < 8; ++i)
+				keyMap.bind(Target::push(static_cast<md::PanelEncoder>(i)), {juce::KeyPress::F1Key + i, -1, "test"});
+		}
 
 		const char* phase = "navigation and mouse chords";
 		const auto press = [&](int _key, int _mods = 0)
@@ -467,20 +453,20 @@ int main()
 		struct ExpectedKey { int key; md::PanelPacket packet; const char* id = nullptr; };
 #if defined(MD_KEYBOARD_TEST_MM)
 		const ExpectedKey performance[] = {
-			{'j', {0x24, 0x80}, "btRec"}, {'k', {0x25, 0x01}, "btPlay"}, {'l', {0x25, 0x02}, "btStop"}, {' ', {0x25, 0x01}, "btPlay"},
+			{'j', {0x24, 0x80}, "btRec"}, {'k', {0x25, 0x01}, "btPlay"}, {'l', {0x25, 0x02}, "btStop"},
 			{'o', {0x23, 0x04}, "btKit"}, {'n', {0x22, 0x01}, "btScale"}, {'\\', {0x23, 0x01}, "btTempo"}, {'b', {0x24, 0x04}, "btBankGrp"},
 			{'z', {0x24, 0x08}, "btBankA"}, {'x', {0x24, 0x10}, "btBankB"}, {'c', {0x24, 0x20}, "btBankC"}, {'v', {0x24, 0x40}, "btBankD"},
-			{'p', {0x23, 0x08}, "btSongEnable"}, {'m', {0x22, 0x02}, "btTrigSelect"}, {'[', {0x25, 0x08}, "btDataPrev"}, {']', {0x25, 0x04}, "btDataNext"}};
+			{'p', {0x23, 0x08}, "btSongEnable"}, {'m', {0x22, 0x02}, "btTrigSelect"}, {'[', {0x25, 0x08}, "btDataPrev"}, {']', {0x25, 0x04}, "btDataNext"},
+			{'a', {0x22, 0x80}, "btTrack1"}, {'s', {0x22, 0x40}, "btTrack2"}, {'d', {0x22, 0x20}, "btTrack3"},
+			{'f', {0x22, 0x10}, "btTrack4"}, {'g', {0x22, 0x08}, "btTrack5"}, {'h', {0x22, 0x04}, "btTrack6"}};
 		constexpr uint8_t encoderRow = 0x26;
-		constexpr int trackCount = 6, pageCount = 7;
 #else
 		const ExpectedKey performance[] = {
-			{'j', {0x22, 0x02}, "btRec"}, {'k', {0x22, 0x04}, "btPlay"}, {'l', {0x22, 0x08}, "btStop"}, {' ', {0x22, 0x04}, "btPlay"},
+			{'j', {0x22, 0x02}, "btRec"}, {'k', {0x22, 0x04}, "btPlay"}, {'l', {0x22, 0x08}, "btStop"},
 			{'o', {0x22, 0x40}, "btKit"}, {'n', {0x22, 0x80}, "btScale"}, {'\\', {0x22, 0x01}, "btTempo"}, {'b', {0x24, 0x04}, "btBankGrp"},
 			{'z', {0x23, 0x01}, "btBankA"}, {'x', {0x23, 0x02}, "btBankB"}, {'c', {0x23, 0x04}, "btBankC"}, {'v', {0x23, 0x08}, "btBankD"},
 			{'p', {0x22, 0x20}, "btPattern"}, {'m', {0x24, 0x01}, "btClassic"}, {']', {0x22, 0x10}, "btSynth"}};
 		constexpr uint8_t encoderRow = 0x25;
-		constexpr int trackCount = 16, pageCount = 3;
 #endif
 		phase = "performance bindings";
 		for(const auto& binding : performance) checkKey(binding.key, binding.packet, binding.id);
@@ -516,43 +502,36 @@ int main()
 		}
 		recordLed->SetClass("lit", false);
 
-		// A physical TEMPO tap has two edges. Only the first tap presses FUNCTION;
-		// in particular MM sends both buttons on one row, MD on separate rows.
+		// FUNCTION is a key like any other: hold it and tap TEMPO. Releasing TEMPO keeps FUNCTION held,
+		// in particular where MM sends both buttons on one row and MD on separate rows.
 		phase = "tap tempo";
-		const int shift = juce::ModifierKeys::shiftModifier;
-		const auto modifiers = [&](int flags) { panel->modifierKeysChanged(juce::ModifierKeys(flags)); };
 		Rows functionOnly{};
 		functionOnly[function.row - 0x20] = function.mask;
 		const auto tempo = *md::panelPacket(model, md::PanelControl::Tempo);
 		auto tempoDown = tempo;
 		tempoDown.mask |= functionOnly[tempo.row - 0x20];
-		modifiers(shift);
-		require(capture.drain().empty(), "bare Shift pressed FUNCTION");
+		press(functionKey);
+		feedback("btFunction", true);
+		require(capture.drain() == std::vector<md::PanelPacket>{function}, "the FUNCTION key did not press FUNCTION");
 		for(int tap = 0; tap < 4; ++tap)
 		{
-			press(tap % 2 ? '\\' : '|', shift);
-			feedback("btFunction", true);
+			press('\\');
 			feedback("btTempo", true);
-			auto edges = capture.drain();
-			if(tap == 0)
-				require(edges == std::vector<md::PanelPacket>{function, tempoDown}, "first tap must press FUNCTION then TEMPO");
-			else
-				require(edges == std::vector<md::PanelPacket>{tempoDown}, "tap re-pressed FUNCTION between beats");
-			press('|', shift);
+			require(capture.drain() == std::vector<md::PanelPacket>{tempoDown}, "a tap did not press TEMPO under FUNCTION");
+			press('\\');
 			require(capture.drain().empty(), "OS repeat generated an extra tempo tap");
-			// Synthetic key-up: native Shift remains down while the target key is up.
-			require(mdJucePlugin::EditorIdentityTestAccess::poll(*editor, shift), "TEMPO key-up not recognised");
+			release('\\');
 			feedback("btFunction", true);
 			feedback("btTempo", false);
 			require(capture.drain() == std::vector<md::PanelPacket>{{tempo.row, functionOnly[tempo.row - 0x20]}}
 				&& capture.rows == functionOnly, "releasing TEMPO also dropped FUNCTION between beats");
 		}
-		modifiers(0);
+		release(functionKey);
 		feedback("btFunction", false);
-		require(capture.drain() == std::vector<md::PanelPacket>{{function.row, 0}}, "releasing Shift did not end tap tempo");
+		require(capture.drain() == std::vector<md::PanelPacket>{{function.row, 0}}, "releasing the FUNCTION key did not end tap tempo");
 
-		// The modifier lifetime is shared by every hardware button mapping.
-		// Exercise each release order, including keys that share FUNCTION's row.
+		// Every bound control combines with a held FUNCTION key, in each release order, including
+		// controls that share FUNCTION's row.
 		phase = "FUNCTION chords";
 		std::vector<ExpectedKey> buttons(std::begin(performance), std::end(performance));
 		for(size_t i = 0; i < keys.size(); ++i) buttons.push_back({keys[i], expected[i]});
@@ -560,27 +539,26 @@ int main()
 			buttons.push_back({trigKeys[i], {static_cast<uint8_t>(0x20 + i / 8), static_cast<uint8_t>(1u << (i % 8))}});
 		for(int i = 0; i < 8; ++i)
 			buttons.push_back({juce::KeyPress::F1Key + i, {encoderRow, static_cast<uint8_t>(1u << i)}});
-		for(bool shiftFirst : {false, true})
+		for(bool functionUpFirst : {false, true})
 		for(const auto& binding : buttons)
 		{
-			modifiers(shift);
-			require(capture.drain().empty(), "bare Shift pressed FUNCTION");
-			press(binding.key, shift);
+			press(functionKey);
+			require(capture.drain() == std::vector<md::PanelPacket>{function}, "FUNCTION key missing");
+			press(binding.key);
 			const auto events = capture.drain();
 			auto expectedChord = functionOnly;
 			const auto packet = binding.packet;
 			expectedChord[packet.row - 0x20] |= packet.mask;
-			require(events.size() == 2 && events.front() == function && capture.rows == expectedChord,
-				"FUNCTION must precede its keyboard target");
-			press(binding.key == ']' ? '}' : binding.key, shift);
-			require(capture.drain().empty(), "shifted chord auto-repeat duplicated a press");
-			if(shiftFirst)
+			require(events.size() == 1 && capture.rows == expectedChord, "a key did not combine with FUNCTION");
+			press(binding.key);
+			require(capture.drain().empty(), "chord auto-repeat duplicated a press");
+			if(functionUpFirst)
 			{
-				modifiers(0);
+				release(functionKey);
 				capture.drain();
 				Rows targetOnly{};
 				targetOnly[packet.row - 0x20] = packet.mask;
-				require(capture.rows == targetOnly, "releasing Shift released the target key");
+				require(capture.rows == targetOnly, "releasing FUNCTION released the target key");
 				release(binding.key);
 			}
 			else
@@ -588,85 +566,44 @@ int main()
 				release(binding.key);
 				capture.drain();
 				require(capture.rows == functionOnly, "target release interrupted FUNCTION");
-				modifiers(0);
+				release(functionKey);
 			}
 			capture.drain();
-			require(capture.rows == Rows{}, "Shift chord stuck");
+			require(capture.rows == Rows{}, "FUNCTION chord stuck");
 		}
 
-		// Switching to a Shift-click must release keyboard FUNCTION before the
-		// mouse target, and other modifier transitions must not bring it back.
-		phase = "keyboard chord to mouse hold";
-		panel->modifierKeysChanged(juce::ModifierKeys(juce::ModifierKeys::shiftModifier));
-		press('k', juce::ModifierKeys::shiftModifier);
-		capture.drain();
-		mouse("trigKey0", true, Rml::Input::KM_SHIFT);
-		const auto handoff = capture.drain();
-		require(!handoff.empty() && handoff.front().row == function.row
-			&& (handoff.front().mask & function.mask) == 0, "mouse target preceded FUNCTION release");
-		mouse("trigKey0", false, Rml::Input::KM_SHIFT);
-		release('k');
-		panel->modifierKeysChanged(juce::ModifierKeys(juce::ModifierKeys::shiftModifier | juce::ModifierKeys::altModifier));
-		panel->modifierKeysChanged(juce::ModifierKeys(juce::ModifierKeys::shiftModifier));
-		press(juce::KeyPress::F1Key, juce::ModifierKeys::shiftModifier);
-		capture.drain();
-		Rows mouseAndEncoder{};
-		mouseAndEncoder[0] = 1;
-		mouseAndEncoder[encoderRow - 0x20] = 1;
-		require(capture.rows == mouseAndEncoder, "modifier transition reintroduced FUNCTION into a trig hold");
-		release(juce::KeyPress::F1Key);
-		panel->modifierKeysChanged(juce::ModifierKeys());
-		capture.drain();
-		require(capture.rows == Rows{}, "keyboard-to-mouse handoff stuck");
-
-		// From the gap between taps, a mouse gesture, host shortcut, Escape or
-		// focus loss must not leave FUNCTION held. A missed Shift-up is recoverable.
+		// A held FUNCTION key ends with its key-up, a poll that finds it up, Escape or focus loss.
+		// A Command or Control shortcut neither reaches the panel nor ends it.
 		using Input = mdJucePlugin::EditorIdentityTestAccess;
-		const auto betweenTaps = [&]
+		const auto holdFunction = [&]
 		{
-			modifiers(shift);
-			press('\\', shift);
-			release('\\');
+			press(functionKey);
 			capture.drain();
-			require(capture.rows == functionOnly, "test did not reach the gap between taps");
+			require(capture.rows == functionOnly, "test did not hold FUNCTION");
 		};
 		phase = "ending a held FUNCTION";
-		for(const int mouseMods : {0, static_cast<int>(Rml::Input::KM_SHIFT)})
-		{
-			betweenTaps();
-			mouse("trigKey0", true, mouseMods);
-			const auto edges = capture.drain();
-			require(edges == std::vector<md::PanelPacket>{{function.row, 0}, {0x20, 1}},
-				"click after a tap reached the trig before releasing FUNCTION");
-			mouse("trigKey0", false, mouseMods);
-			modifiers(0);
-			capture.drain();
-			require(capture.rows == Rows{}, "click after a tap stuck");
-		}
 		for(const int reserved : {juce::ModifierKeys::ctrlModifier, juce::ModifierKeys::commandModifier})
 		{
-			betweenTaps();
-			peer->handleKeyPress(juce::KeyPress('9', juce::ModifierKeys(shift | reserved), 0));
+			holdFunction();
+			require(!peer->handleKeyPress(juce::KeyPress('9', juce::ModifierKeys(reserved), 0)), "a host shortcut was consumed");
+			require(!peer->handleKeyPress(juce::KeyPress('1', juce::ModifierKeys(reserved), 0)), "a bound key with Command or Control was consumed");
 			capture.drain();
-			require(capture.rows == Rows{}, "host shortcut inherited FUNCTION after a missed modifier event");
-			modifiers(0);
-		}
-		for(const int flags : {0, shift | juce::ModifierKeys::ctrlModifier, shift | juce::ModifierKeys::commandModifier})
-		{
-			betweenTaps();
-			require(Input::poll(*editor, flags), "poll missed the end of the modifier hold");
+			require(capture.rows == functionOnly, "a host shortcut changed the held FUNCTION");
+			release(functionKey);
 			capture.drain();
-			require(capture.rows == Rows{}, "reconciliation left FUNCTION held");
-			modifiers(0);
 		}
+		holdFunction();
+		// Synthetic key events never set native key state, so the poll sees the key up.
+		require(Input::poll(*editor, 0), "poll missed the end of the FUNCTION hold");
+		capture.drain();
+		require(capture.rows == Rows{}, "reconciliation left FUNCTION held");
 		for(bool escape : {false, true})
 		{
-			betweenTaps();
-			if(escape) press(juce::KeyPress::escapeKey, shift);
+			holdFunction();
+			if(escape) press(juce::KeyPress::escapeKey);
 			else Input::loseFocus(*editor);
 			capture.drain();
-			require(capture.rows == Rows{} && !editor->settingsOpened(), "cancelling between taps left a hold or opened settings");
-			modifiers(0);
+			require(capture.rows == Rows{} && !editor->settingsOpened(), "cancelling FUNCTION left a hold or opened settings");
 		}
 
 		// Direct page shortcuts must never become FUNCTION+page (MD: LFO).
@@ -678,13 +615,13 @@ int main()
 		phase = "queued page shortcuts";
 		for(int owner = 0; owner < 3; ++owner)
 		{
-			if(owner == 0) betweenTaps();
+			if(owner == 0) holdFunction();
 			else mouse(owner == 1 ? "btFunction" : pageButton, true);
 			capture.drain();
 			Input::queue(*editor, pageControl);
 			Input::tickQueue(*editor);
 			require(capture.drain().empty(), "page shortcut collided with a held panel control");
-			if(owner == 0) modifiers(0);
+			if(owner == 0) release(functionKey);
 			else mouse(owner == 1 ? "btFunction" : pageButton, false);
 			capture.drain();
 			Input::tickQueue(*editor);
@@ -709,52 +646,21 @@ int main()
 		capture.drain();
 		require(capture.rows == Rows{}, "cancelling overlapping page controls left a hold");
 
-		// Releasing either PLAY alias leaves the other owner intact.
-		panel->modifierKeysChanged(juce::ModifierKeys(juce::ModifierKeys::shiftModifier));
-		press('k', juce::ModifierKeys::shiftModifier);
-		press(' ', juce::ModifierKeys::shiftModifier);
-		capture.drain();
-		release('k');
-		capture.drain();
-		require((capture.rows[function.row - 0x20] & function.mask) != 0,
-			"releasing one PLAY alias released FUNCTION too early");
-		release(' ');
-		capture.drain();
-		require(capture.rows == functionOnly, "last PLAY alias released Shift or left PLAY held");
-		modifiers(0);
-		capture.drain();
-		require(capture.rows == Rows{}, "Shift release left FUNCTION held");
-
-		// A shifted digit must still address the same trig, without repeat edges.
-		panel->modifierKeysChanged(juce::ModifierKeys(juce::ModifierKeys::shiftModifier));
-		capture.drain();
-		press('!', juce::ModifierKeys::shiftModifier);
-		capture.drain();
-		require(capture.rows[0] == 1, "Shift+1 lost its trig mapping");
-		press('1', juce::ModifierKeys::shiftModifier);
-		require(capture.drain().empty(), "shifted repeat acquired a second owner");
-		release('1');
-		panel->modifierKeysChanged(juce::ModifierKeys());
-		capture.drain();
-		require(capture.rows == Rows{}, "shifted digit stuck");
-
 		// Mouse and keyboard FUNCTION/encoder owners release independently.
+		phase = "shared FUNCTION and encoder";
 		for(bool mouseFirst : {false, true})
 		{
 			mouse("btFunction", true);
-			panel->modifierKeysChanged(juce::ModifierKeys(juce::ModifierKeys::shiftModifier));
-			press('j', juce::ModifierKeys::shiftModifier);
+			press(functionKey);
 			capture.drain();
 			if(mouseFirst) mouse("btFunction", false);
-			else modifiers(0);
+			else release(functionKey);
 			capture.drain();
 			require(capture.rows[function.row - 0x20] == function.mask, "shared FUNCTION released early");
-			if(mouseFirst) modifiers(0);
+			if(mouseFirst) release(functionKey);
 			else mouse("btFunction", false);
-			release('j');
 			capture.drain();
 			require(capture.rows == Rows{}, "shared FUNCTION stuck");
-			panel->modifierKeysChanged(juce::ModifierKeys());
 
 			mouse("encA", true, Rml::Input::KM_ALT);
 			press(juce::KeyPress::F1Key);
@@ -769,62 +675,21 @@ int main()
 			require(capture.rows == Rows{}, "shared encoder stuck");
 		}
 
-		// Option selects tracks, and its release cannot turn the key into a trig.
-		phase = "track selection";
-		constexpr char trackKeys[] = "12345678asdfghjk";
-		for(int i = 0; i < trackCount; ++i)
-		{
-			const auto id = model == md::MachineModel::Machinedrum ? "trackLabel" + std::to_string(i)
-				: "btTrack" + std::to_string(i + 1);
-			press(trackKeys[i], juce::ModifierKeys::altModifier);
-			feedback(id, true);
-			const auto events = capture.drain();
-#if defined(MD_KEYBOARD_TEST_MM)
-			require(events == std::vector<md::PanelPacket>{{0x22, static_cast<uint8_t>(0x80 >> i)}},
-				"wrong Monomachine track");
-#else
-			require(events.empty(), "Machinedrum track selection fired a trig");
-#endif
-			press(trackKeys[i]);
-			feedback(id, true);
-			require(capture.drain().empty(), "releasing Option changed a held binding");
-			require(mdJucePlugin::EditorIdentityTestAccess::heldKeys(*editor) == 1, "track repeat duplicated ownership");
-			release(trackKeys[i]);
-			feedback(id, false);
-			capture.drain();
-			require(capture.rows == Rows{}, "track selection stuck");
-		}
-		constexpr char pages[] = "asdfgh;";
-		phase = "page selection";
-		for(int i = 0; i < pageCount; ++i)
-		{
-			const char* mdPages[] = {"pageSynthesis", "pageEffects", "pageRouting"};
-			const char* mmPages[] = {"pageSynthesis", "pageAmplification", "pageFilter", "pageEffects", "pageLfo1", "pageLfo2", "pageLfo3"};
-			const auto* id = model == md::MachineModel::Machinedrum ? mdPages[i] : mmPages[i];
-			press(pages[i]);
-			feedback(id, true);
-			require(mdJucePlugin::EditorIdentityTestAccess::page(*editor) == i, "wrong direct data page");
-			press(pages[i]);
-			require(mdJucePlugin::EditorIdentityTestAccess::heldKeys(*editor) == 1, "page repeated");
-			release(pages[i]);
-			feedback(id, false);
-		}
+		// Shift is the mouse's (Shift-click latching): a bound key held with Shift is the same key.
+		phase = "Shift with a bound key";
+		panel->modifierKeysChanged(juce::ModifierKeys(juce::ModifierKeys::shiftModifier));
+		press('k', juce::ModifierKeys::shiftModifier);
 		capture.drain();
-
-		// Separate keys sharing PLAY must release independently.
-		phase = "PLAY aliases and mouse bank latch";
-		press('k');
-		press(' ');
-		feedback("btPlay", true);
+		Rows playOnly{};
+		const auto play = *md::panelPacket(model, md::PanelControl::Play);
+		playOnly[play.row - 0x20] = play.mask;
+		require(capture.rows == playOnly, "Shift added FUNCTION or lost the key");
+		panel->modifierKeysChanged(juce::ModifierKeys());
 		capture.drain();
+		require(capture.rows == playOnly, "releasing Shift released a held key");
 		release('k');
-		feedback("btPlay", true);
 		capture.drain();
-		require(capture.rows[performance[1].packet.row - 0x20] == performance[1].packet.mask, "PLAY alias released early");
-		release(' ');
-		feedback("btPlay", false);
-		capture.drain();
-		require(capture.rows == Rows{}, "PLAY alias stuck");
+		require(capture.rows == Rows{}, "Shift with a bound key left a hold");
 
 		// Mouse-latched MM banks still finish after a keyboard trig selection.
 #if defined(MD_KEYBOARD_TEST_MM)
@@ -894,36 +759,74 @@ int main()
 			noKeyboardFeedback();
 		}
 		panel->modifierKeysChanged(juce::ModifierKeys());
-#if !defined(MD_KEYBOARD_TEST_MM)
-		// MD has no dedicated track-switch row. Verify the actual status SysEx
-		// reaching a device, rather than just checking that no trig was sent.
-		phase = "MD track MIDI delivery";
-		auto device = std::make_unique<MidiCaptureDevice>();
-		auto* midiDevice = device.get();
-		auto& plugin = processor.getPlugin();
-		processor.setTestDevice(std::move(device));
-		plugin.setHostSamplerate(44100.0f, 44100.0f);
-		plugin.setBlockSize(64);
-		const auto process = [&]
+		// Learn takes the next key, ahead of the settings page, and moves it to the control.
+		phase = "learn";
+		const auto stopTarget = Target::button(md::PanelControl::Stop);
+		const auto kitTarget = Target::button(md::PanelControl::Kit);
+		const auto stop = *md::panelPacket(model, md::PanelControl::Stop);
+		editor->showSettings(true);
+		require(editor->settingsOpened(), "settings did not open for learning");
 		{
-			for(int i = 0; i < 4; ++i) plugin.process({}, {}, 64, 120.0, 0.0, false, false);
-		};
-		process();
-		midiDevice->messages.clear();
-		for(int i = 0; i < 16; ++i)
-		{
-			press(trackKeys[i], juce::ModifierKeys::altModifier);
-			process();
-			const std::vector<uint8_t> expectedStatus{0xf0, 0x00, 0x20, 0x3c, 0x02, 0x00, 0x71, 0x22,
-				static_cast<uint8_t>(i), 0xf7};
-			require(midiDevice->messages == std::vector<std::vector<uint8_t>>{expectedStatus}, "wrong MD track SysEx");
-			midiDevice->messages.clear();
-			press(trackKeys[i]);
-			process();
-			require(midiDevice->messages.empty(), "MD track auto-repeat sent another SysEx");
-			release(trackKeys[i]);
+			auto* const switchLabel = editor->getDocument()->GetElementById("computerKeyboardSwitchLabel");
+			require(switchLabel && switchLabel->GetInnerRML() == "Use the computer keyboard in plug-ins",
+				"the Computer Keyboard settings page was not built");
 		}
-#endif
+		keyMap.beginLearn(stopTarget);
+		require(peer->handleKeyPress(juce::KeyPress('9', juce::ModifierKeys(), 0)), "learn did not take the key");
+		require(!keyMap.isLearning() && keyMap.find('9', -1) == stopTarget && !keyMap.find('L', -1),
+			"learn did not move STOP to 9");
+		require(keyMap.getTable()[stopTarget].label == "9", "learn did not keep the key's name");
+		require(capture.drain().empty(), "learning pressed a panel button");
+		require(editor->settingsOpened(), "the learned key reached the settings page");
+		// Escape cancels learning and leaves the page open; Command shortcuts stay with the system.
+		keyMap.beginLearn(kitTarget);
+		// (Command+minus itself may be taken further up, as a zoom shortcut.)
+		peer->handleKeyPress(juce::KeyPress('-', juce::ModifierKeys(juce::ModifierKeys::commandModifier), 0));
+		require(keyMap.isLearning() && !keyMap.find('-', -1), "learn took a Command shortcut");
+		require(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey)), "Escape did not cancel learning");
+		require(!keyMap.isLearning() && editor->settingsOpened(), "Escape closed the page or left learning on");
+		require(keyMap.find('O', -1) == kitTarget && !keyMap.find('-', -1), "a cancelled learn changed a binding");
+		// With the page open a key shows what it does, and reaches nothing.
+		peer->handleKeyPress(juce::KeyPress('9', juce::ModifierKeys(), 0));
+		require(keyMap.getLastKey() == "9: Stop", "the page did not show what the key does");
+		peer->handleKeyPress(juce::KeyPress('0', juce::ModifierKeys(), 0));
+		require(keyMap.getLastKey() == "0: not bound", "the page did not show an unbound key");
+		require(capture.drain().empty(), "a key on the settings page reached the machine");
+		peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey));
+		require(!editor->settingsOpened(), "Escape did not close settings after learning");
+		press('9');
+		require(capture.drain() == std::vector<md::PanelPacket>{stop}, "the learned key did not press STOP");
+		release('9');
+		capture.drain();
+		require(!peer->handleKeyPress(juce::KeyPress('L', juce::ModifierKeys(), 0)), "the old key still pressed STOP");
+		require(capture.drain().empty(), "the old key reached the machine");
+
+		// Switched off, as in a plug-in by default: the host gets the keys and the panel sees nothing.
+		// Keys can still be learned.
+		phase = "keyboard switched off";
+		capture.drain();
+		processor.getConfig().setValue(mdJucePlugin::computerKeyboard::pluginConfigKey, false);
+		editor->applyComputerKeyboard();
+		require(!peer->handleKeyPress(juce::KeyPress('1', juce::ModifierKeys(), 0)),
+			"a switched-off keyboard still consumed a trig key");
+		require(!peer->handleKeyPress(juce::KeyPress('k', juce::ModifierKeys(), 0)),
+			"a switched-off keyboard still consumed PLAY");
+		require(capture.drain().empty(), "a switched-off keyboard still pressed a panel button");
+		noKeyboardFeedback();
+		editor->showSettings(true);
+		keyMap.beginLearn(kitTarget);
+		require(peer->handleKeyPress(juce::KeyPress('-', juce::ModifierKeys(), 0)) && keyMap.find('-', -1) == kitTarget,
+			"learning did not work while switched off");
+		peer->handleKeyPress(juce::KeyPress('-', juce::ModifierKeys(), 0));
+		require(keyMap.getLastKey() == "-: Kit (the computer keyboard is switched off here)",
+			"the page did not say the keyboard is off");
+		peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey));
+		require(!peer->handleKeyPress(juce::KeyPress('-', juce::ModifierKeys(), 0)), "a key learned while off was consumed");
+		require(capture.drain().empty(), "a key learned while off reached the machine");
+
+		processor.getConfig().setValue(mdJucePlugin::computerKeyboard::pluginConfigKey, true);
+		editor->applyComputerKeyboard();
+		// Real AppKit key events last: afterwards synthetic presses carry the last native key code.
 #if JUCE_MAC
 		phase = "native trig hold with presentation polling";
 		const auto nativeKey = [&](unsigned short code, char character, bool down, bool repeat = false)
@@ -966,26 +869,23 @@ int main()
 		nativeKey(18, '1', false);
 		nativeKey(53, '\x1b', false);
 
-		// On macOS JUCE simulates a release inside a Command key-down callback.
-		// The navigation binding must not stick when the actual key-up is omitted.
+		// Command+Left stays with the system although Left is bound. On macOS JUCE also simulates a
+		// release inside a Command key-down callback; nothing may be left held by it.
 		mdJucePlugin::sendTestPanelKey(peer->getNativeHandle(), 123, juce::KeyPress::leftKey, true, false, true);
-		expectPackets({expected[0], {expected[0].row, 0}}, "JUCE's Command release left navigation held");
+		expectPackets({}, "Command+Left reached the panel");
 		noKeyboardFeedback();
 #endif
-		// Switched off, as in a plug-in by default: the host gets the keys and the panel sees nothing.
-		phase = "keyboard switched off";
-		capture.drain();
-		processor.getConfig().setValue(mdJucePlugin::computerKeyboard::pluginConfigKey, false);
-		editor->applyComputerKeyboard();
-		require(!peer->handleKeyPress(juce::KeyPress('1', juce::ModifierKeys(), 0)),
-			"a switched-off keyboard still consumed a trig key");
-		require(!peer->handleKeyPress(juce::KeyPress(juce::KeyPress::spaceKey, juce::ModifierKeys(), 0)),
-			"a switched-off keyboard still consumed Space");
-		require(capture.drain().empty(), "a switched-off keyboard still pressed a panel button");
+
+		// With nothing bound, no key is taken.
+		phase = "empty map";
+		keyMap.clearAll();
+		for(int key : {int('1'), int('Q'), int('9'), int('K'), functionKey})
+			require(!peer->handleKeyPress(juce::KeyPress(key, juce::ModifierKeys(), 0)), "an empty map took a key");
+		require(capture.drain().empty(), "an empty map pressed a panel button");
 		noKeyboardFeedback();
 
 		panel->removeFromDesktop();
-		std::puts("Panel keyboard bindings, visual feedback, mouse chords, repeat and focus release passed.");
+		std::puts("Learned panel keys, visual feedback, mouse chords, repeat, focus release and Learn passed.");
 		return 0;
 	}
 	catch(const std::exception& error)

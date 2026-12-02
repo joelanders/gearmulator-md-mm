@@ -5,6 +5,7 @@
 #include "mdPanelAffordances.h"
 #include "mdPluginProcessor.h"
 #include "mdSettingsAudioInput.h"
+#include "mdSettingsKeyboard.h"
 #include "mdSettingsPanelFeel.h"
 #include "mdSettingsPanelMidi.h"
 #include "mdPixelPerfectPanel.h"
@@ -69,58 +70,13 @@ namespace mdJucePlugin
 			md::PanelControl control;
 		};
 
-		struct PanelKey
+		// The key as JUCE names it without modifiers, for the settings page: "Q", "Spacebar", "F1".
+		std::string computerKeyLabel(const int _keyCode)
 		{
-			int keyCode;
-			md::PanelControl control;
-		};
-
-		const PanelKey g_panelKeys[] =
-		{
-			{ juce::KeyPress::leftKey, md::PanelControl::Left },
-			{ juce::KeyPress::rightKey, md::PanelControl::Right },
-			{ juce::KeyPress::downKey, md::PanelControl::Down },
-			{ juce::KeyPress::upKey, md::PanelControl::Up },
-			{ juce::KeyPress::returnKey, md::PanelControl::Enter },
-			{ juce::KeyPress::backspaceKey, md::PanelControl::Exit },
-		};
-
-		constexpr int g_functionKey = -1;
-		constexpr char g_trigKeys[] = "12345678QWERTYUI";
-		// The home row avoids macOS Option+E/I/U accent dead keys.
-		constexpr char g_trackKeys[] = "12345678ASDFGHJK";
-		constexpr char g_pageKeys[] = "ASDFGH;";
-		const PanelKey g_performanceKeys[] =
-		{
-			{ 'J', md::PanelControl::Record },
-			{ 'K', md::PanelControl::Play },
-			{ juce::KeyPress::spaceKey, md::PanelControl::Play },
-			{ 'L', md::PanelControl::Stop },
-			{ 'O', md::PanelControl::Kit },
-			{ 'N', md::PanelControl::Scale },
-			{ '\\', md::PanelControl::Tempo },
-			{ 'B', md::PanelControl::BankGroup },
-			{ 'Z', md::PanelControl::BankA },
-			{ 'X', md::PanelControl::BankB },
-			{ 'C', md::PanelControl::BankC },
-			{ 'V', md::PanelControl::BankD },
-		};
-
-		bool keyboardFunctionModifiers(const juce::ModifierKeys _mods)
-		{
-			return _mods.isShiftDown() && !_mods.isCtrlDown() && !_mods.isCommandDown();
-		}
-
-		int panelKeyCode(int _keyCode)
-		{
-			if(_keyCode >= 'a' && _keyCode <= 'z')
-				return _keyCode - 'a' + 'A';
-			// JUCE can report the shifted symbol for punctuation/number keys.
-			constexpr char shifted[] = "!@#$%^&*:{}|";
-			constexpr char plain[] = "12345678;[]\\";
-			for(size_t i = 0; i < sizeof(shifted) - 1; ++i)
-				if(_keyCode == shifted[i]) return plain[i];
-			return _keyCode;
+			auto text = juce::KeyPress(_keyCode).getTextDescription().toStdString();
+			if(!text.empty() && text[0] >= 'a' && text[0] <= 'z')
+				text[0] = static_cast<char>(text[0] - 'a' + 'A');
+			return text.empty() ? "key " + std::to_string(_keyCode) : text;
 		}
 
 		bool lcdChanged(const md::FrontPanel& _a, const md::FrontPanel& _b)
@@ -197,42 +153,14 @@ namespace mdJucePlugin
 			{ "btTrack5", md::PanelControl::Track5 },
 			{ "btTrack6", md::PanelControl::Track6 },
 		};
-		// Use the same model-specific packet/element bindings as the mouse. Direct
-		// track and page shortcuts have a printed label rather than a switch.
-		// RmlComponent reports a Shift or Ctrl change as a left Shift/Control key event, and any other
-		// modifier change as an unknown key.
-		bool isModifierKeyEvent(const Rml::Event& _event)
+		// The panel element a held key lights up: the same model-specific packet/element bindings as the mouse.
+		std::string keyboardFeedbackId(const md::MachineModel _model, const md::PanelPacket& _packet)
 		{
-			switch(juceRmlUi::helper::getKeyIdentifier(_event))
-			{
-			case Rml::Input::KI_UNKNOWN:
-			case Rml::Input::KI_LSHIFT:
-			case Rml::Input::KI_RSHIFT:
-			case Rml::Input::KI_LCONTROL:
-			case Rml::Input::KI_RCONTROL:
-			case Rml::Input::KI_LMETA:
-			case Rml::Input::KI_RMETA:
-				return true;
-			default:
-				return false;
-			}
-		}
-
-		std::string keyboardFeedbackId(md::MachineModel model, const std::optional<md::PanelPacket>& packet, int track, int page)
-		{
-			if(packet)
-			{
-				for(const auto& button : g_panelButtons)
-					if(md::panelPacket(model, button.control) == packet) return button.id;
-				for(size_t i = 0; i < std::size(g_encoderIds); ++i)
-					if(md::panelEncoderPressPacket(model, static_cast<md::PanelEncoder>(i)) == packet)
-						return g_encoderIds[i];
-			}
-			else if(track >= 0)
-				return panelAffordances::g_trackLabelPrefix + std::to_string(track);
-			else if(page >= 0)
-				return model == md::MachineModel::Machinedrum ? panelAffordances::g_machinedrumDataPages[page]
-					: panelAffordances::g_monomachineDataPages[page];
+			for(const auto& button : g_panelButtons)
+				if(md::panelPacket(_model, button.control) == _packet) return button.id;
+			for(size_t i = 0; i < std::size(g_encoderIds); ++i)
+				if(md::panelEncoderPressPacket(_model, static_cast<md::PanelEncoder>(i)) == _packet)
+					return g_encoderIds[i];
 			return {};
 		}
 
@@ -677,19 +605,9 @@ namespace mdJucePlugin
 
 		if(auto* const document = getDocument())
 		{
-			juceRmlUi::EventListener::Add(document, Rml::EventId::Mousedown,
-				[this](const Rml::Event& _event)
-				{
-					m_mouseOwnsShift = _event.GetParameter<int>("shift_key", 0) != 0;
-					// A shifted click takes over Shift; a plain click also clears a
-					// stale keyboard hold if the host missed the Shift-up.
-					setKeyboardFunction(false);
-				}, true); // Release keyboard FUNCTION before the clicked target is pressed.
 			juceRmlUi::EventListener::Add(document, Rml::EventId::Keyup,
 				[this](const Rml::Event& _event)
 				{
-					if(isModifierKeyEvent(_event))
-						panelModifiersChanged(_event);
 					if(!juceRmlUi::helper::getKeyModAlt(_event))
 						releaseEncoderPress();
 					if(_event.GetParameter<int>("shift_key", 0) == 0
@@ -699,8 +617,6 @@ namespace mdJucePlugin
 			juceRmlUi::EventListener::Add(document, Rml::EventId::Keydown,
 				[this](Rml::Event& _event)
 				{
-					if(isModifierKeyEvent(_event))
-						panelModifiersChanged(_event);
 					if(juceRmlUi::helper::getKeyIdentifier(_event) != Rml::Input::KI_ESCAPE
 						|| (m_keyboardPanelKeys.empty()
 							&& m_shiftPanelLatch.empty() && m_activePanelButtons.empty()
@@ -989,7 +905,6 @@ namespace mdJucePlugin
 		endPanelGesture();
 		releasePanelButtonGestures();
 		releaseAllPanelInputs();
-		m_mouseOwnsShift = false;
 	}
 
 	void Editor::releaseEncoderPress()
@@ -1054,50 +969,82 @@ namespace mdJucePlugin
 		return true;
 	}
 
-	void Editor::panelModifiersChanged(const Rml::Event& _event)
+	computerKeyboard::Map& Editor::getComputerKeyboard() const
 	{
-		const bool shiftDown = _event.GetParameter<int>("shift_key", 0) != 0;
-		if(!shiftDown)
-			m_mouseOwnsShift = false;
-		// Shift alone belongs to mouse latching. Acquire FUNCTION only on a
-		// recognised keyboard button press, never on a bare modifier transition.
-		if(!shiftDown || _event.GetParameter<int>("ctrl_key", 0) != 0
-			|| _event.GetParameter<int>("meta_key", 0) != 0)
-			setKeyboardFunction(false);
-	}
-
-	void Editor::setKeyboardFunction(const bool _pressed)
-	{
-		setPanelKey(g_functionKey, _pressed && !m_mouseOwnsShift
-			&& panelKeyboardAllowed() && getRmlComponent()->hasKeyboardFocus(true));
+		return dynamic_cast<AudioPluginAudioProcessor&>(getProcessor()).getComputerKeyboard();
 	}
 
 	bool Editor::keyPressed(const juce::KeyPress& _key, juce::Component*)
 	{
-		if(!panelKeyboardAllowed())
-			return false;
-		// Cancel before the base editor's Rml listener handles Escape by opening
-		// settings. Keep its usual settings shortcut when there is no hold.
-		if(_key.getKeyCode() == juce::KeyPress::escapeKey
-			&& (!m_keyboardPanelKeys.empty() || !m_shiftPanelLatch.empty()
-				|| !m_activePanelButtons.empty() || !m_panelGesturePackets.empty()
-				|| m_patternBankPacket || m_encoderPress.active() || m_lcdDragGesture.active() || !m_panelSteps.empty()))
-		{
-			cancelPanelInputGestures();
-			return true;
-		}
-		const auto modifiers = _key.getModifiers();
-		if(!keyboardFunctionModifiers(modifiers))
-			setKeyboardFunction(false); // Also reconcile unbound/host shortcuts after a missed modifier event.
-		// Intercept before RmlUi uses arrows on a focused knob or Enter on the
-		// last mouse target. Record the native key so key-up can release the
-		// original binding even after a modifier changes the reported character.
+		// Record the native key so key-up releases the right hold even after a modifier changed the
+		// reported character, and so a Mac key matches its binding with Shift or Option held.
 		int nativeKeyCode = -1;
 		bool repeat = false;
 #if JUCE_MAC
 		nativeKeyCode = currentPanelNativeKeyCode(true, &repeat);
 #endif
-		return setPanelKey(_key.getKeyCode(), true, modifiers, nativeKeyCode, repeat);
+		// Command and Control shortcuts belong to the system and the host, also while learning.
+		const auto modifiers = _key.getModifiers();
+		const bool reserved = modifiers.isCtrlDown() || modifiers.isCommandDown();
+		const bool escape = _key.getKeyCode() == juce::KeyPress::escapeKey;
+		auto& keys = getComputerKeyboard();
+
+		if(keys.isLearning())
+		{
+			// Ahead of RmlUi, so the key neither types into the page nor closes it.
+			if(escape)
+			{
+				keys.cancelLearn();
+				return true;
+			}
+			if(reserved)
+				return false;
+			if(!repeat)
+			{
+				const computerKeyboard::Key key{computerKeyboard::normaliseKeyCode(_key.getKeyCode()),
+					nativeKeyCode, computerKeyLabel(_key.getKeyCode())};
+				keys.learn(key);
+			}
+			return true;
+		}
+
+		const auto describe = [&](const std::string& _outcome)
+		{
+			if(!repeat)
+				keys.setLastKey(_key.getTextDescription().toStdString() + ": " + _outcome);
+		};
+		const auto binding = [&]() -> std::string
+		{
+			const auto target = keys.find(_key.getKeyCode(), nativeKeyCode);
+			return target ? computerKeyTargetLabel(*target) : std::string("not bound");
+		};
+
+		if(!panelKeyboardAllowed())
+		{
+			// The settings page shows what the key would do, so it doubles as a key tester.
+			if(settingsOpened() && !reserved && !escape)
+				describe(binding() + (m_computerKeyboardEnabled ? "" : " (the computer keyboard is switched off here)"));
+			return false;
+		}
+		// Cancel before the base editor's Rml listener sees Escape. With no hold, Escape goes on as usual.
+		if(escape)
+		{
+			if(m_keyboardPanelKeys.empty() && m_shiftPanelLatch.empty()
+				&& m_activePanelButtons.empty() && m_panelGesturePackets.empty()
+				&& !m_patternBankPacket && !m_encoderPress.active() && !m_lcdDragGesture.active() && m_panelSteps.empty())
+				return false;
+			cancelPanelInputGestures();
+			return true;
+		}
+		if(reserved)
+		{
+			describe("left to the system");
+			return false;
+		}
+		// Intercept before RmlUi uses arrows on a focused knob or Enter on the last mouse target.
+		const bool used = setPanelKey(_key.getKeyCode(), true, nativeKeyCode, repeat);
+		describe(binding());
+		return used;
 	}
 
 	bool Editor::keyStateChanged(const bool _isKeyDown, juce::Component*)
@@ -1127,10 +1074,9 @@ namespace mdJucePlugin
 		panel->enqueueUpdateOnce();
 	}
 
-	bool Editor::setPanelKey(const int _rawKeyCode, const bool _pressed,
-		const juce::ModifierKeys _modifiers, const int _nativeKeyCode, const bool _repeat)
+	bool Editor::setPanelKey(const int _rawKeyCode, const bool _pressed, const int _nativeKeyCode, const bool _repeat)
 	{
-		const auto keyCode = panelKeyCode(_rawKeyCode);
+		const auto keyCode = computerKeyboard::normaliseKeyCode(_rawKeyCode);
 		const auto held = std::find_if(m_keyboardPanelKeys.begin(), m_keyboardPanelKeys.end(),
 			[keyCode, _nativeKeyCode](const KeyboardPanelKey& _key)
 			{
@@ -1143,105 +1089,35 @@ namespace mdJucePlugin
 			const auto feedbackId = std::move(held->feedbackId);
 			m_keyboardPanelKeys.erase(held);
 			refreshKeyboardFeedback(feedbackId);
-			// A key keeps the binding it acquired on keydown, even if Option was
-			// released first. Aliases (K/Space) must also own a row bit separately.
+			// Rebuild the keyboard's share from the keys still held: each keeps the packet it pressed.
 			m_keyboardPanelRows.reset();
 			for(const auto& key : m_keyboardPanelKeys)
-				if(key.packet) (void)m_keyboardPanelRows.press(*key.packet);
-			if(packet)
-			{
-				const auto combined = m_keyboardPanelRows.combined(packet->row);
-				(void)sendPanelEvent(combined.row, combined.mask);
-				if(getModel() == md::MachineModel::Monomachine && packet->row <= 0x21)
-					releasePatternBankLatch();
-			}
+				(void)m_keyboardPanelRows.press(key.packet);
+			const auto combined = m_keyboardPanelRows.combined(packet.row);
+			(void)sendPanelEvent(combined.row, combined.mask);
+			if(getModel() == md::MachineModel::Monomachine && packet.row <= 0x21)
+				releasePatternBankLatch();
 			return true;
 		}
 		// Firmware handles held buttons; OS repeat must not repeat actions.
 		if(held != m_keyboardPanelKeys.end()) return true;
 
-		std::optional<md::PanelPacket> packet;
-		int track = -1;
-		int page = -1;
 		const auto model = getModel();
-		const auto navigation = std::find_if(std::begin(g_panelKeys), std::end(g_panelKeys),
-			[keyCode](const PanelKey& _key) { return _key.keyCode == keyCode; });
-		if(keyCode == g_functionKey)
-			packet = md::panelPacket(model, md::PanelControl::Function);
-		else if(navigation != std::end(g_panelKeys))
-			packet = md::panelPacket(model, navigation->control);
-		else
-		{
-			// Leave host/desktop shortcuts alone, including every Control+number.
-			if(_modifiers.isCtrlDown() || _modifiers.isCommandDown()) return false;
-			const auto trig = std::find(std::begin(g_trigKeys), std::end(g_trigKeys) - 1, keyCode);
-			const auto dataPage = std::find(std::begin(g_pageKeys), std::end(g_pageKeys) - 1, keyCode);
-			if(_modifiers.isAltDown())
-			{
-				const auto trackKey = std::find(std::begin(g_trackKeys), std::end(g_trackKeys) - 1, keyCode);
-				if(trackKey == std::end(g_trackKeys) - 1) return false;
-				track = static_cast<int>(trackKey - std::begin(g_trackKeys));
-				if(model == md::MachineModel::Monomachine)
-				{
-					if(track >= 6) return false;
-					packet = md::panelPacket(model, static_cast<md::PanelControl>(
-						static_cast<int>(md::PanelControl::Track1) + track));
-				}
-			}
-			else if(trig != std::end(g_trigKeys) - 1)
-				packet = md::panelPacket(model, static_cast<md::PanelControl>(
-					static_cast<int>(md::PanelControl::Trigger1) + trig - std::begin(g_trigKeys)));
-			else if(keyCode >= juce::KeyPress::F1Key && keyCode <= juce::KeyPress::F8Key)
-				packet = md::panelEncoderPressPacket(model,
-					static_cast<md::PanelEncoder>(keyCode - juce::KeyPress::F1Key));
-			else if(dataPage != std::end(g_pageKeys) - 1)
-			{
-				page = static_cast<int>(dataPage - std::begin(g_pageKeys));
-				if(model == md::MachineModel::Machinedrum && page >= 3) return false;
-			}
-			else if(keyCode == 'P')
-				packet = md::panelPacket(model, model == md::MachineModel::Machinedrum
-					? md::PanelControl::PatternSong : md::PanelControl::SongEnable);
-			else if(keyCode == 'M')
-				packet = md::panelPacket(model, model == md::MachineModel::Machinedrum
-					? md::PanelControl::ClassicExtended : md::PanelControl::TrigSelect);
-			else if(keyCode == ']' && model == md::MachineModel::Machinedrum)
-				packet = md::panelPacket(model, md::PanelControl::SynthesisEffectsRouting);
-			else if(keyCode == '[' || keyCode == ']')
-				packet = md::panelPacket(model, keyCode == '['
-					? md::PanelControl::DataPageBackward : md::PanelControl::DataPageForward);
-			else
-			{
-				const auto binding = std::find_if(std::begin(g_performanceKeys), std::end(g_performanceKeys),
-					[keyCode](const PanelKey& _key) { return _key.keyCode == keyCode; });
-				if(binding != std::end(g_performanceKeys)) packet = md::panelPacket(model, binding->control);
-			}
-		}
-		if(!packet && track < 0 && page < 0) return false;
+		const auto target = getComputerKeyboard().find(keyCode, _nativeKeyCode);
+		if(!target) return false;
+		const auto packet = computerKeyboard::packetOf(model, *target);
+		if(!packet) return false;
 		// Consume repeats of a bound key even after Escape or focus loss cleared
 		// its hold. An autorepeat is never the start of a new panel press.
 		if(_repeat) return true;
-		// Once a hardware button claims Shift, FUNCTION belongs to Shift itself.
-		// Releasing TEMPO (or any other target) must not interrupt a series of taps.
-		if(keyCode != g_functionKey && packet && keyboardFunctionModifiers(_modifiers))
-			setKeyboardFunction(true);
-		m_keyboardPanelKeys.push_back({keyCode, _nativeKeyCode, packet, keyboardFeedbackId(model, packet, track, page)});
+		m_keyboardPanelKeys.push_back({keyCode, _nativeKeyCode, *packet, keyboardFeedbackId(model, *packet)});
 		refreshKeyboardFeedback(m_keyboardPanelKeys.back().feedbackId);
-		if(packet)
-		{
-			const auto combined = m_keyboardPanelRows.press(*packet);
-			(void)sendPanelEvent(combined.row, combined.mask);
-		}
-		else if(track >= 0)
-			selectMachinedrumTrack(track);
-		else if(model == md::MachineModel::Machinedrum)
-			selectMachinedrumDataPage(page);
-		else
-			selectMonomachineDataPage(page);
+		const auto combined = m_keyboardPanelRows.press(*packet);
+		(void)sendPanelEvent(combined.row, combined.mask);
 		return true;
 	}
 
-	bool Editor::releaseInactivePanelKeys(const juce::ModifierKeys _modifiers, const int _releasedNativeKeyCode)
+	bool Editor::releaseInactivePanelKeys(const juce::ModifierKeys, const int _releasedNativeKeyCode)
 	{
 		if(m_keyboardPanelKeys.empty()) return false;
 		if(!panelKeyboardAllowed() || !getRmlComponent()->hasKeyboardFocus(true))
@@ -1256,13 +1132,8 @@ namespace mdJucePlugin
 			// AppKit can deliver a key that is absent from Quartz's session state,
 			// and JUCE clears its Mac key cache on modifier changes. Only the
 			// matching native key-up or cancellation may end a native hold.
-			bool down;
-			if(key.keyCode == g_functionKey)
-				down = keyboardFunctionModifiers(_modifiers);
-			else if(key.nativeKeyCode >= 0)
-				down = key.nativeKeyCode != _releasedNativeKeyCode;
-			else
-				down = juce::KeyPress::isKeyCurrentlyDown(key.keyCode);
+			const bool down = key.nativeKeyCode >= 0 ? key.nativeKeyCode != _releasedNativeKeyCode
+				: juce::KeyPress::isKeyCurrentlyDown(key.keyCode);
 			if(!down)
 			{
 				setPanelKey(key.keyCode, false);
@@ -1510,7 +1381,8 @@ namespace mdJucePlugin
 				break;
 			}
 		}
-		_plugins.insert(position, std::make_unique<SettingsPanelMidi>(*this));
+		position = _plugins.insert(position, std::make_unique<SettingsPanelMidi>(*this));
+		_plugins.insert(position + 1, std::make_unique<SettingsKeyboard>(*this));
 	}
 
 	std::string Editor::getSettingsTemplateSuffix() const
@@ -3012,12 +2884,10 @@ namespace mdJucePlugin
 			return;
 
 		const auto nowMilliseconds = juce::Time::getMillisecondCounterHiRes();
-		// Reconcile modifiers, non-native holds and focus without starting a
-		// press from keys used in another window or application.
+		// Reconcile non-native holds and focus without starting a press from
+		// keys used in another window or application.
 		const auto modifiers = juce::ModifierKeys::getCurrentModifiersRealtime();
 		releaseInactivePanelKeys(modifiers);
-		if(!modifiers.isShiftDown())
-			m_mouseOwnsShift = false;
 		if(m_encoderPress.active() && (!modifiers.isAltDown() || !modifiers.isLeftButtonDown()))
 			releaseEncoderPress();
 		// Some plugin hosts can lose the modifier key-up when focus changes. Poll

@@ -1,6 +1,5 @@
 #include "mdSettingsPanelFeel.h"
 
-#include "mdComputerKeyboard.h"
 #include "mdEditor.h"
 #include "mdLcdInteractionModel.h"
 #include "mdPixelPerfectPanel.h"
@@ -30,12 +29,6 @@ namespace mdJucePlugin
 			{
 				m_editor.applyLcdInteraction();
 			}, lcdInteraction::defaultEnabled);
-		const auto standalone = m_editor.isStandalone();
-		jucePluginEditorLib::SettingsPlugin::createToggleButton(_root, "btComputerKeyboard",
-			m_editor.getProcessor().getConfig(), computerKeyboard::configKey(standalone), [this](bool)
-			{
-				m_editor.applyComputerKeyboard();
-			}, computerKeyboard::defaultEnabled(standalone));
 		bindGroup(_root, "btWheelSpeed", "panelWheelSpeedPercent");
 		bindGroup(_root, "btEncoderSpeed", "panelEncoderSpeedPercent");
 

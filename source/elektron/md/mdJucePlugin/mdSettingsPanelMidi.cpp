@@ -16,58 +16,58 @@
 
 namespace mdJucePlugin
 {
+	std::string panelEncoderLabel(const md::PanelEncoder _encoder)
+	{
+		switch(_encoder)
+		{
+		case md::PanelEncoder::Level: return "Level";
+		case md::PanelEncoder::SoundSelection: return "Sound selection";
+		default: return std::string("Data entry ") + static_cast<char>('A' + static_cast<int>(_encoder));
+		}
+	}
+
+	std::string panelControlLabel(const md::PanelControl _control)
+	{
+		using C = md::PanelControl;
+		if(_control >= C::Trigger1 && _control <= C::Trigger16)
+			return "Trig " + std::to_string(static_cast<int>(_control) - static_cast<int>(C::Trigger1) + 1);
+		if(_control >= C::Track1 && _control <= C::Track6)
+			return "Track " + std::to_string(static_cast<int>(_control) - static_cast<int>(C::Track1) + 1);
+
+		switch(_control)
+		{
+		case C::Tempo: return "Tempo";
+		case C::SynthesisEffectsRouting: return "Synth / FX / Routing";
+		case C::Function: return "Function";
+		case C::Kit: return "Kit";
+		case C::Enter: return "Enter";
+		case C::Exit: return "Exit";
+		case C::Up: return "Up";
+		case C::Down: return "Down";
+		case C::Left: return "Left";
+		case C::Right: return "Right";
+		case C::BankGroup: return "Bank group";
+		case C::BankA: return "Bank A";
+		case C::BankB: return "Bank B";
+		case C::BankC: return "Bank C";
+		case C::BankD: return "Bank D";
+		case C::Record: return "Record";
+		case C::Play: return "Play";
+		case C::Stop: return "Stop";
+		case C::DataPageForward: return "Data page next";
+		case C::DataPageBackward: return "Data page previous";
+		case C::Scale: return "Scale";
+		case C::PatternSong: return "Pattern / Song";
+		case C::TrigSelect: return "Trig select";
+		case C::SongEnable: return "Song enable";
+		case C::ClassicExtended: return "Classic / Extended";
+		default: return md::panelControlName(_control);
+		}
+	}
+
 	namespace
 	{
 		using Target = panelMidi::Controller::LearnTarget;
-
-		std::string encoderLabel(const md::PanelEncoder _encoder)
-		{
-			switch(_encoder)
-			{
-			case md::PanelEncoder::Level: return "Level";
-			case md::PanelEncoder::SoundSelection: return "Sound selection";
-			default: return std::string("Data entry ") + static_cast<char>('A' + static_cast<int>(_encoder));
-			}
-		}
-
-		std::string controlLabel(const md::PanelControl _control)
-		{
-			using C = md::PanelControl;
-			if(_control >= C::Trigger1 && _control <= C::Trigger16)
-				return "Trig " + std::to_string(static_cast<int>(_control) - static_cast<int>(C::Trigger1) + 1);
-			if(_control >= C::Track1 && _control <= C::Track6)
-				return "Track " + std::to_string(static_cast<int>(_control) - static_cast<int>(C::Track1) + 1);
-
-			switch(_control)
-			{
-			case C::Tempo: return "Tempo";
-			case C::SynthesisEffectsRouting: return "Synth / FX / Routing";
-			case C::Function: return "Function";
-			case C::Kit: return "Kit";
-			case C::Enter: return "Enter";
-			case C::Exit: return "Exit";
-			case C::Up: return "Up";
-			case C::Down: return "Down";
-			case C::Left: return "Left";
-			case C::Right: return "Right";
-			case C::BankGroup: return "Bank group";
-			case C::BankA: return "Bank A";
-			case C::BankB: return "Bank B";
-			case C::BankC: return "Bank C";
-			case C::BankD: return "Bank D";
-			case C::Record: return "Record";
-			case C::Play: return "Play";
-			case C::Stop: return "Stop";
-			case C::DataPageForward: return "Data page next";
-			case C::DataPageBackward: return "Data page previous";
-			case C::Scale: return "Scale";
-			case C::PatternSong: return "Pattern / Song";
-			case C::TrigSelect: return "Trig select";
-			case C::SongEnable: return "Song enable";
-			case C::ClassicExtended: return "Classic / Extended";
-			default: return md::panelControlName(_control);
-			}
-		}
 
 		Target encoderTarget(const md::PanelEncoder _encoder)
 		{
@@ -104,9 +104,9 @@ namespace mdJucePlugin
 		{
 			switch(_target.kind)
 			{
-			case Target::Kind::Encoder: return encoderLabel(_target.encoder);
-			case Target::Kind::EncoderPush: return encoderLabel(_target.encoder) + " push";
-			default: return controlLabel(_target.control);
+			case Target::Kind::Encoder: return panelEncoderLabel(_target.encoder);
+			case Target::Kind::EncoderPush: return panelEncoderLabel(_target.encoder) + " push";
+			default: return panelControlLabel(_target.control);
 			}
 		}
 

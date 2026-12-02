@@ -15,7 +15,7 @@ endif()
 add_compile_definitions(MDMM_DIAGNOSTICS_REVISION="${MDMM_DIAGNOSTICS_REVISION}")
 
 set(SOURCES
-	mdComputerKeyboard.h
+	mdComputerKeyboard.cpp mdComputerKeyboard.h
 	mdController.cpp mdController.h
 	mdEditor.cpp mdEditor.h
 	mdFrontPanelPresentation.h
@@ -46,6 +46,7 @@ set(SOURCES
 	skins/mmSfx60/mmKnobs.rcss
 	skins/mmSfx60/mmSfx60.rcss
 	mdSettingsPanelFeel.cpp mdSettingsPanelFeel.h
+	mdSettingsKeyboard.cpp mdSettingsKeyboard.h
 	mdSettingsPanelMidi.cpp mdSettingsPanelMidi.h
 	mdSettingsAudioInput.cpp mdSettingsAudioInput.h
 )
@@ -71,10 +72,12 @@ file(GLOB MM_SKIN_ASSETS CONFIGURE_DEPENDS
 juce_add_binary_data(mdJucePlugin_BinaryData SOURCES
 	${COMMON_ASSETS} "tus_settings_gui_Machinedrum.rml"
 	"tus_settings_panelmidi_Machinedrum.rml"
+	"tus_settings_keyboard_Machinedrum.rml"
 	"tus_settings_dspaudio_Machinedrum.rml" ${MD_SKIN_ASSETS})
 juce_add_binary_data(mmJucePlugin_BinaryData SOURCES
 	${COMMON_ASSETS} "tus_settings_gui_Monomachine.rml"
 	"tus_settings_panelmidi_Monomachine.rml"
+	"tus_settings_keyboard_Monomachine.rml"
 	"tus_settings_dspaudio_Monomachine.rml" ${MM_SKIN_ASSETS})
 
 if(APPLE)
@@ -212,6 +215,12 @@ if(BUILD_TESTING)
 	add_test(NAME mdPanelMidiMapTest COMMAND mdPanelMidiMapTest)
 	set_tests_properties(mdPanelMidiMapTest PROPERTIES LABELS "UnitTest;Panel;MIDI")
 	set_property(TARGET mdPanelMidiMapTest PROPERTY FOLDER "Elektron/test")
+
+	add_executable(mdComputerKeyboardTest mdComputerKeyboardTest.cpp mdComputerKeyboard.cpp)
+	target_link_libraries(mdComputerKeyboardTest PRIVATE mdLib)
+	add_test(NAME mdComputerKeyboardTest COMMAND mdComputerKeyboardTest)
+	set_tests_properties(mdComputerKeyboardTest PROPERTIES LABELS "UnitTest;Panel;Keyboard")
+	set_property(TARGET mdComputerKeyboardTest PROPERTY FOLDER "Elektron/test")
 
 	add_executable(mdPanelMidiControllerTest mdPanelMidiControllerTest.cpp
 		mdPanelMidiController.cpp mdPanelMidiMap.cpp)

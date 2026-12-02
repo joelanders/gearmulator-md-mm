@@ -813,6 +813,9 @@ namespace mdJucePlugin
 			{
 				return sendPanelEvent(_command, _argument);
 			});
+		m_computerKeyboard = std::make_unique<computerKeyboard::Map>(m_model, _ephemeralConfig ? std::string()
+			: juce::File(getDataFolder()).getChildFile(m_model == md::MachineModel::Monomachine
+				? "computerKeyboard_Monomachine.txt" : "computerKeyboard_Machinedrum.txt").getFullPathName().toStdString());
 	}
 
 	bool AudioPluginAudioProcessor::consumeMidiInput(const synthLib::SMidiEvent& _ev)

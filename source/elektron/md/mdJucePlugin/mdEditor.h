@@ -11,6 +11,7 @@
 
 #include "jucePluginEditorLib/pluginEditor.h"
 
+#include "mdComputerKeyboard.h"
 #include "mdFrontPanelPresentation.h"
 #include "mdLcdGesture.h"
 #include "mdLcdInteractionModel.h"
@@ -84,6 +85,8 @@ namespace mdJucePlugin
 		void applyPixelPerfectPanel();
 		void applyLcdInteraction();
 		void applyComputerKeyboard();
+		bool isComputerKeyboardEnabled() const { return m_computerKeyboardEnabled; }
+		computerKeyboard::Map& getComputerKeyboard() const;
 		bool isStandalone() const;
 		void loadInstalledFactoryStorage();
 		void chooseStorageImage();
@@ -159,11 +162,8 @@ namespace mdJucePlugin
 		bool keyPressed(const juce::KeyPress& _key, juce::Component*) override;
 		bool keyStateChanged(bool _isKeyDown, juce::Component*) override;
 		bool panelKeyboardAllowed();
-		void panelModifiersChanged(const Rml::Event& _event);
-		void setKeyboardFunction(bool _pressed);
 		void refreshKeyboardFeedback(const std::string& id);
-		bool setPanelKey(int _keyCode, bool _pressed, juce::ModifierKeys _modifiers = {},
-			int _nativeKeyCode = -1, bool _repeat = false);
+		bool setPanelKey(int _keyCode, bool _pressed, int _nativeKeyCode = -1, bool _repeat = false);
 		bool releaseInactivePanelKeys(juce::ModifierKeys _modifiers, int _releasedNativeKeyCode = -1);
 		void queuePanelPulse(md::PanelControl _control, int _count = 1);
 		void servicePanelQueue();
@@ -249,17 +249,15 @@ namespace mdJucePlugin
 		// Queued pulses own their bits too, so a pulse's release keeps a mouse,
 		// keyboard or MIDI press of the same button down.
 		md::PanelRowMixer::Port m_navigationRows;
+		// Keys held down that press a panel control (see computerKeyboard::Map for the bindings).
 		struct KeyboardPanelKey
 		{
 			int keyCode;
 			int nativeKeyCode;
-			std::optional<md::PanelPacket> packet;
+			md::PanelPacket packet;
 			std::string feedbackId;
 		};
 		std::vector<KeyboardPanelKey> m_keyboardPanelKeys;
-		// Once Shift is used for a mouse gesture, reserve it for that gesture
-		// until released; keyboard targets must not add an implicit FUNCTION.
-		bool m_mouseOwnsShift = false;
 		bool m_computerKeyboardEnabled = false;	// see computerKeyboard::configKey
 		juceRmlUi::ElemButton* m_patternBankButton = nullptr;
 		std::optional<md::PanelPacket> m_patternBankPacket;

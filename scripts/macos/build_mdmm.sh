@@ -213,6 +213,7 @@ cmake --build "${build_dir}" --parallel 4 --target \
   mdProgramChangeProbe_VST3 \
   mdStandaloneRendererPolicyTest \
   mdPanelRenderingTest \
+  mdComputerKeyboardTest \
   mdPanelKeyboardTest \
   mmPanelKeyboardTest \
   juceRmlMouseInputTest \
@@ -243,6 +244,7 @@ for test_name in \
   mdFlashTest \
   mdStandaloneRendererPolicyTest \
   mdPanelRenderingTest \
+  mdComputerKeyboardTest \
   mdPanelKeyboardTest \
   mmPanelKeyboardTest \
   juceRmlMouseInputTest \

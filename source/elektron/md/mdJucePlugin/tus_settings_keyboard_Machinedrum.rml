@@ -1,0 +1,87 @@
+<template name="tus_settings_keyboard_Machinedrum">
+<head>
+</head>
+<body>
+	<div class="settings-page">
+	<h1>Computer Keyboard</h1>
+	<settingsspacer1/>
+	<label>Play the front panel from the computer keyboard. Nothing is bound at first: press Learn next to a control, then press the key you want for it. A bound key is held like the real button, so hold the key you gave Function and press another for Function combinations and tap tempo. Keys you have not bound keep working as before, Command and Control shortcuts stay with the system, and Escape lets go of held keys.</label>
+	<settingsspacer1/>
+	<label>The keys are saved for this machine and shared by the standalone app and the plug-ins, in computerKeyboard_Machinedrum.txt next to the roms folder. That file can be passed to someone with the same keyboard layout.</label>
+	<settingsspacer1/>
+	<div id="btComputerKeyboard" class="settings-checkboxwithlabel">
+		<button id="button" class="settings-checkbox"/>
+		<label id="computerKeyboardSwitchLabel">Use the computer keyboard</label>
+	</div>
+	<label id="computerKeyboardSwitchNote" style="display: none; color: #ffb347;">Switched off here: keys can still be learned, and take effect once this is on. Plug-ins start with it off, because the DAW uses keys for its own shortcuts.</label>
+	<settingsspacer1/>
+	<label id="computerKeyboardLastKey" style="display: block;">Last key: press a key while this page is open to see what it does.</label>
+	<settingsspacer1/>
+	<div class="settings-hlayout">
+		<button id="btComputerKeyboardClearAll" class="button">Clear all</button>
+	</div>
+
+	<settingsspacer1/>
+	<h2>Trig keys</h2>
+	<div class="settings-hlayout">
+		<button id="btLearnAllTrigs" class="button">Learn all in order</button>
+	</div>
+	<table class="settings-table" style="padding-top: 0.5em; padding-bottom: 1em;">
+		<tr class="settings-tr settings-tr-headline">
+			<td style="width: 22%;">Control</td>
+			<td style="width: 22%;">Key</td>
+			<td style="width: 56%;"></td>
+		</tr>
+		<tr id="trigRow" class="settings-tr" style="padding-top: 0.3em; padding-bottom: 0.3em;">
+			<td id="name" style="width: 22%;">Trig</td>
+			<td id="key" style="width: 22%;">-</td>
+			<td style="width: 56%;">
+				<button id="btLearn" class="button">Learn</button>
+				<button id="btClear" class="button">Clear</button>
+			</td>
+		</tr>
+	</table>
+
+	<h2>Buttons</h2>
+	<div class="settings-hlayout">
+		<button id="btLearnAllButtons" class="button">Learn all in order</button>
+	</div>
+	<table class="settings-table" style="padding-top: 0.5em; padding-bottom: 1em;">
+		<tr class="settings-tr settings-tr-headline">
+			<td style="width: 22%;">Control</td>
+			<td style="width: 22%;">Key</td>
+			<td style="width: 56%;"></td>
+		</tr>
+		<tr id="buttonRow" class="settings-tr" style="padding-top: 0.3em; padding-bottom: 0.3em;">
+			<td id="name" style="width: 22%;">Button</td>
+			<td id="key" style="width: 22%;">-</td>
+			<td style="width: 56%;">
+				<button id="btLearn" class="button">Learn</button>
+				<button id="btClear" class="button">Clear</button>
+			</td>
+		</tr>
+	</table>
+
+	<h2>Encoder push</h2>
+	<div class="settings-hlayout">
+		<button id="btLearnAllPushes" class="button">Learn all in order</button>
+	</div>
+	<table class="settings-table" style="padding-top: 0.5em; padding-bottom: 1em;">
+		<tr class="settings-tr settings-tr-headline">
+			<td style="width: 22%;">Control</td>
+			<td style="width: 22%;">Key</td>
+			<td style="width: 56%;"></td>
+		</tr>
+		<tr id="pushRow" class="settings-tr" style="padding-top: 0.3em; padding-bottom: 0.3em;">
+			<td id="name" style="width: 22%;">Push</td>
+			<td id="key" style="width: 22%;">-</td>
+			<td style="width: 56%;">
+				<button id="btLearn" class="button">Learn</button>
+				<button id="btClear" class="button">Clear</button>
+			</td>
+		</tr>
+	</table>
+	<settingsspacer1/>
+	</div>
+</body>
+</template>
