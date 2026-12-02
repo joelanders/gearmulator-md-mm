@@ -284,6 +284,11 @@ namespace md
 		return combined(_row);
 	}
 
+	void PanelRowMixer::reset(const PanelInputSource _source)
+	{
+		m_sources[static_cast<size_t>(_source)].reset();
+	}
+
 	uint8_t PanelRowMixer::mask(const PanelInputSource _source, const uint8_t _row) const
 	{
 		return m_sources[static_cast<size_t>(_source)].mask(_row);

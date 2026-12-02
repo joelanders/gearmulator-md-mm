@@ -142,6 +142,31 @@ namespace
 			"a non-row packet was changed");
 	}
 
+	// The computer keyboard rebuilds its rows with reset() and re-presses what is still held, and the
+	// editor's queued pulses own their bits: neither may release what another source holds.
+	void testKeyboardAndPulsesKeepOtherSourcesHeld()
+	{
+		md::PanelRowMixer rows;
+		auto mouse = rows.port(md::PanelInputSource::Mouse);
+		auto midi = rows.port(md::PanelInputSource::Midi);
+		auto keyboard = rows.port(md::PanelInputSource::Keyboard);
+		auto pulses = rows.port(md::PanelInputSource::Navigation);
+		const md::PanelPacket function{ 0x24, 0x02 };
+		const md::PanelPacket up{ 0x24, 0x10 };
+
+		require(midi.press(function).mask == 0x02, "MIDI FUNCTION");
+		require(keyboard.press(function).mask == 0x02, "keyboard FUNCTION");
+		require(keyboard.press(up).mask == 0x12, "keyboard arrow");
+		keyboard.reset();
+		require(keyboard.mask(0x24) == 0 && midi.mask(0x24) == 0x02, "reset cleared another source");
+		require(keyboard.combined(0x24).mask == 0x02, "combined row after the keyboard let go");
+		require(mouse.press(up).mask == 0x12, "mouse arrow");
+		require(pulses.press(up).mask == 0x12, "pulse on a held button");
+		require(pulses.release(up).mask == 0x12, "the pulse's release dropped the mouse hold");
+		require(mouse.release(up).mask == 0x02, "mouse release");
+		require(midi.release(function).mask == 0, "FUNCTION stayed down");
+	}
+
 	void testAllNotesOffReleasesHeldKeys()
 	{
 		Rig rig;
@@ -275,6 +300,7 @@ int main()
 		testNotesOffAreTakenWithTheirNote();
 		testShortTapIsHeldLongEnoughToBeSeen();
 		testMouseAndMidiHoldKeysIndependently();
+		testKeyboardAndPulsesKeepOtherSourcesHeld();
 		testAllNotesOffReleasesHeldKeys();
 		testMidiLearnMappingsComeFirst();
 		testEncoderSteps();
