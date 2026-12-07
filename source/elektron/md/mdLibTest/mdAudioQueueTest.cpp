@@ -116,7 +116,8 @@ namespace
 		for(auto& output : outputs)
 			output.resize(5);
 		dsp56k::TWord generated = 3;
-		md::renderHostAudio(queue, outputs, 5, [&](const uint32_t _frames)
+		bool started = false;
+		auto result = md::renderHostAudio(queue, outputs, 5, started, [&](const uint32_t _frames)
 		{
 			for(uint32_t i = 0; i < _frames; ++i)
 				pushFrame(generated++);
@@ -130,6 +131,47 @@ namespace
 					"host output channel mapping or carry order is wrong");
 		require(queue.size() == 2,
 			"host output queue did not preserve scheduler surplus");
+		require(started && result.missing == 0 && result.trimmed == 0,
+			"a complete host block was reported as damaged");
+
+		// A codec that is two frames late leaves two host frames silent and says so
+		result = md::renderHostAudio(queue, outputs, 5, started, [&](const uint32_t _frames)
+		{
+			for(uint32_t i = 0; i + 4 < _frames; ++i)
+				pushFrame(generated++);
+		});
+		require(result.missing == 2 && result.trimmed == 0 && queue.empty(),
+			"late codec frames were not counted as missing");
+		// ... and its late frames are thrown away when they exceed one host block
+		result = md::renderHostAudio(queue, outputs, 2, started, [&](const uint32_t _frames)
+		{
+			for(uint32_t i = 0; i < _frames + 4; ++i)
+				pushFrame(generated++);
+		});
+		require(result.missing == 0 && result.trimmed == 2 && queue.size() == 2,
+			"surplus codec frames were not counted as thrown away");
+	}
+
+	void verifyHostAudioOutputSilenceBeforeStart()
+	{
+		md::HostAudioQueue<6, 8> queue;
+		std::array<std::vector<dsp56k::TWord>, 6> outputs;
+		for(auto& output : outputs)
+			output.resize(4);
+		bool started = false;
+		// The machine boots: no codec frame yet, which is silence and not a lost frame
+		auto result = md::renderHostAudio(queue, outputs, 4, started, [](uint32_t) {});
+		require(!started && result.missing == 0 && result.trimmed == 0,
+			"silence before the codec runs was counted as missing frames");
+		// The codec starts halfway through a host block
+		result = md::renderHostAudio(queue, outputs, 4, started, [&](uint32_t)
+		{
+			queue.push(md::HostAudioQueue<6, 8>::Frame{1, 1, 1, 1, 1, 1});
+			queue.push(md::HostAudioQueue<6, 8>::Frame{2, 2, 2, 2, 2, 2});
+		});
+		require(started && result.missing == 0, "the block in which the codec starts was counted as damaged");
+		result = md::renderHostAudio(queue, outputs, 4, started, [](uint32_t) {});
+		require(result.missing == 4, "a stalled codec was not counted");
 	}
 }
 
@@ -140,6 +182,7 @@ int main()
 		verifyHostAudioInputLookAhead();
 		verifyHostAudioInputTimeline();
 		verifyHostAudioOutputRouting();
+		verifyHostAudioOutputSilenceBeforeStart();
 		std::cout << "mdAudioQueueTest: PASS\n";
 		return 0;
 	}

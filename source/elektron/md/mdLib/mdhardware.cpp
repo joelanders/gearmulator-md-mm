@@ -1328,7 +1328,7 @@ namespace md
 			std::fill_n(output.data(), _frames, dsp56k::TWord(0));
 
 		m_schedHostAudioActive = true;
-		const auto trimmed = renderHostAudio(m_schedHostAudio, m_audioOutputs, _frames,
+		const auto result = renderHostAudio(m_schedHostAudio, m_audioOutputs, _frames, m_schedHostAudioStarted,
 			[this](const uint32_t _chunk)
 			{
 				queueHostAudioInput(_chunk);
@@ -1338,8 +1338,10 @@ namespace md
 
 		// Preserve a small surplus to maintain codec continuity, but never allow
 		// stale output to accumulate beyond one current host block.
-		if(trimmed)
-			m_schedHostAudioOverflow.fetch_add(trimmed, std::memory_order_relaxed);
+		if(result.trimmed)
+			m_schedHostAudioOverflow.fetch_add(result.trimmed, std::memory_order_relaxed);
+		if(result.missing)
+			m_schedHostAudioUnderflow.fetch_add(result.missing, std::memory_order_relaxed);
 	}
 
 	void Hardware::processAudio(const synthLib::TAudioOutputs& _outputs, const uint32_t _frames, const uint32_t _latency)

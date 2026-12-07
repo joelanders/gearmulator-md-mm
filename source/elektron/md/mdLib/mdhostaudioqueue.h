@@ -149,16 +149,27 @@ namespace md
 	};
 	using RealtimeHostAudioInputTimeline = HostAudioInputTimeline<RealtimeHostAudioInputQueue::capacity()>;
 
+	// What one renderHostAudio call did to the codec stream.
+	struct HostAudioRenderResult
+	{
+		size_t missing = 0;	// output frames left silent because the codec had not delivered them in time
+		size_t trimmed = 0;	// queued frames thrown away after the block to bound what is carried
+	};
+
 	// Drain a scheduler-owned codec queue into six host channels while advancing
 	// the machine by the full requested duration. Existing carry is always older
 	// than newly generated audio and is therefore copied first. Splitting oversized
 	// offline blocks keeps fixed storage bounded without changing machine time.
+	// _started is the caller's: it is set by the first codec frame that reaches the
+	// host, and frames are counted as missing only from then on, since the output
+	// is silent by right before the codec runs.
 	template<size_t Capacity, typename Advance>
-	size_t renderHostAudio(HostAudioQueue<6, Capacity>& _queue,
+	HostAudioRenderResult renderHostAudio(HostAudioQueue<6, Capacity>& _queue,
 		std::array<std::vector<dsp56k::TWord>, 6>& _outputs,
-		const uint32_t _frames, Advance&& _advance)
+		const uint32_t _frames, bool& _started, Advance&& _advance)
 	{
 		typename HostAudioQueue<6, Capacity>::Frame frame{};
+		HostAudioRenderResult result;
 		uint32_t outputOffset = 0;
 		while(outputOffset < _frames)
 		{
@@ -174,12 +185,18 @@ namespace md
 					++chunkOutput;
 				}
 			};
+			const bool wasStarted = _started;
 			copyAvailable();
 			_advance(chunk);
 			copyAvailable();
+			if(wasStarted)
+				result.missing += chunk - chunkOutput;
+			else if(chunkOutput)
+				_started = true;
 			outputOffset += chunk;
 		}
 
-		return _queue.trimTo(std::min<size_t>(_frames, Capacity));
+		result.trimmed = _queue.trimTo(std::min<size_t>(_frames, Capacity));
+		return result;
 	}
 }
