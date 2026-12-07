@@ -66,7 +66,8 @@ namespace md
 		would have arrived, not one by one.
 
 		Engaged only for Monomachine OS 1.32b after the loaded programs match at the instructions this relies
-		on, and only with GEARMULATOR_MM_BLOCK_LINK=1. The Machinedrum's block link (mdblocklink.h) is separate.
+		on. GEARMULATOR_MM_BLOCK_LINK=0 keeps the serial path, which any other firmware runs on as well. The
+		Machinedrum's block link (mdblocklink.h) is separate.
 	*/
 	struct MmBlockLink
 	{

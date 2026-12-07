@@ -258,12 +258,21 @@ int main(int argc, char** argv)
 		auto& hardware = *machine;
 		advance(hardware, md::g_samplerate * 20);
 		require(hardware.isAudioReady() && hardware.isFirmwareMidiReady(), "MM boot incomplete");
-		// With GEARMULATOR_MM_BLOCK_LINK=1 these are the block link's fixtures (mmBlockLinkSine*FirmwareTest): it
-		// has to have engaged and to carry the link, else they would pass on the serial path
+		// These are the block link's fixtures, and with GEARMULATOR_MM_BLOCK_LINK=0 the serial path's
+		// (mmSerialLinkSine*FirmwareTest). Each has to run on the path it is for: the link has to have engaged
+		// and to carry the bursts, or to have stayed off, else a fixture would pass on the other path
 		const auto* const blockLinkSwitch = std::getenv("GEARMULATOR_MM_BLOCK_LINK");
-		const bool expectBlockLink = blockLinkSwitch && std::string_view(blockLinkSwitch) == "1";
-		require(!expectBlockLink || (hardware.isBlockLinkActive() && hardware.getMmBlockLinkBursts() > 0),
-			"GEARMULATOR_MM_BLOCK_LINK=1, but the block link did not engage");
+		const bool expectBlockLink = !blockLinkSwitch || std::string_view(blockLinkSwitch) != "0";
+		if(expectBlockLink)
+		{
+			require(hardware.isBlockLinkActive() && hardware.getMmBlockLinkBursts() > 0,
+				"the block link did not engage on Monomachine OS 1.32b");
+		}
+		else
+		{
+			require(!hardware.isBlockLinkActive() && hardware.getMmBlockLinkBursts() == 0,
+				"GEARMULATOR_MM_BLOCK_LINK=0 did not keep the serial path");
+		}
 		if(sine || digipro || input)
 			loadEmptyKit(hardware);
 		if(input) { testAudioInput(hardware); return 0; }

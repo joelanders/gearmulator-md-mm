@@ -337,8 +337,10 @@ set_tests_properties(mmSineOracleTest PROPERTIES
 	LABELS "UnitTest;AudioIo" FIXTURES_SETUP MmAudioOracle TIMEOUT 10)
 set_property(TARGET mmAudioFirmwareTest PROPERTY FOLDER "Elektron/test")
 
-# The Monomachine block link is off unless asked for. It engages on OS 1.32b, and the sine fixtures hold with it:
-# the MIDI one is the fixture that showed a zero output sample while codec words still came late (mmblocklink.h).
+# The Monomachine block link is on by default on OS 1.32b, so mmAudioFirmwareTest's fixtures above are the block
+# link's: the MIDI sine is the fixture that showed a zero output sample while codec words still came late
+# (mmblocklink.h). GEARMULATOR_MM_BLOCK_LINK=0 keeps the serial path, which other firmware runs on as well, and
+# the sine fixtures have to hold on it too.
 add_executable(mmBlockLinkFirmwareTest mmBlockLinkFirmwareTest.cpp)
 target_link_libraries(mmBlockLinkFirmwareTest PRIVATE mdLib)
 if(MSVC)
@@ -347,12 +349,12 @@ else()
 	target_compile_options(mmBlockLinkFirmwareTest PRIVATE -fno-fast-math)
 endif()
 add_test(NAME mmBlockLinkFirmwareTest COMMAND mmBlockLinkFirmwareTest)
-add_test(NAME mmBlockLinkSineFirmwareTest COMMAND mmAudioFirmwareTest --sine)
-add_test(NAME mmBlockLinkSineMidiFirmwareTest COMMAND mmAudioFirmwareTest --sine-midi)
-set_tests_properties(mmBlockLinkFirmwareTest mmBlockLinkSineFirmwareTest mmBlockLinkSineMidiFirmwareTest PROPERTIES
+add_test(NAME mmSerialLinkSineFirmwareTest COMMAND mmAudioFirmwareTest --sine)
+add_test(NAME mmSerialLinkSineMidiFirmwareTest COMMAND mmAudioFirmwareTest --sine-midi)
+set_tests_properties(mmBlockLinkFirmwareTest mmSerialLinkSineFirmwareTest mmSerialLinkSineMidiFirmwareTest PROPERTIES
 	LABELS "Integration;FirmwareTest;AudioIo" SKIP_RETURN_CODE 77 TIMEOUT 300)
-set_tests_properties(mmBlockLinkSineFirmwareTest mmBlockLinkSineMidiFirmwareTest PROPERTIES
-	ENVIRONMENT "GEARMULATOR_MM_BLOCK_LINK=1")
+set_tests_properties(mmSerialLinkSineFirmwareTest mmSerialLinkSineMidiFirmwareTest PROPERTIES
+	ENVIRONMENT "GEARMULATOR_MM_BLOCK_LINK=0")
 set_property(TARGET mmBlockLinkFirmwareTest PROPERTY FOLDER "Elektron/test")
 
 if(BUILD_TESTING)
