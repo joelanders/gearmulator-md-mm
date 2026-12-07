@@ -413,12 +413,12 @@ namespace md
 		void     schedCatchUpDspToDsp(uint32_t _consumer, uint32_t _producer);
 		// Compact, preallocated host-facing storage keeps codec draining bounded.
 		// Overflow retains the newest frames and is explicit telemetry; processAudio
-		// drains the queue every callback so stale audio cannot accumulate between blocks.
+		// trims the queue every callback so stale audio cannot accumulate between blocks.
 		RealtimeHostAudioQueue m_schedHostAudio;
 		std::atomic<uint64_t> m_schedHostAudioOverflow{0};
 		std::atomic<uint64_t> m_schedHostAudioUnderflow{0};
 		bool     m_schedHostAudioActive = false;	// retain drained frames for a host callback
-		bool     m_schedHostAudioStarted = false;	// a codec frame has reached the host
+		HostAudioOutputStream m_schedHostAudioStream;	// whether the codec stream plays, see mdhostaudioqueue.h
 		bool     m_schedBoundedJit = true;		// cycle-bounded DSP background slices
 		std::array<RealtimeHostAudioInputTimeline, 2> m_hostAudioInput;
 		std::array<int64_t, 2> m_hostAudioInputClockOrigin{};

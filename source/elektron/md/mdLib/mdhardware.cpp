@@ -1328,7 +1328,7 @@ namespace md
 			std::fill_n(output.data(), _frames, dsp56k::TWord(0));
 
 		m_schedHostAudioActive = true;
-		const auto result = renderHostAudio(m_schedHostAudio, m_audioOutputs, _frames, m_schedHostAudioStarted,
+		const auto result = renderHostAudio(m_schedHostAudio, m_audioOutputs, _frames, m_schedHostAudioStream,
 			[this](const uint32_t _chunk)
 			{
 				queueHostAudioInput(_chunk);
@@ -1336,8 +1336,8 @@ namespace md
 			});
 		m_schedHostAudioActive = false;
 
-		// Preserve a small surplus to maintain codec continuity, but never allow
-		// stale output to accumulate beyond one current host block.
+		// The queue keeps its cushion and a small surplus to maintain codec continuity, but stale output
+		// never accumulates beyond one current host block or the spare frames (mdhostaudioqueue.h).
 		if(result.trimmed)
 			m_schedHostAudioOverflow.fetch_add(result.trimmed, std::memory_order_relaxed);
 		if(result.missing)
@@ -1436,6 +1436,13 @@ namespace md
 				});
 				if(dropped)
 					m_schedHostAudioOverflow.fetch_add(1, std::memory_order_relaxed);
+			}
+			else if(m_schedHostAudioStream.state != HostAudioOutputStream::State::Stopped || !m_schedHostAudio.empty())
+			{
+				// The machine runs without a host block to fill (advance() on its own): this frame is lost, and
+				// what is still queued is older than the gap. The next host block starts the stream again.
+				m_schedHostAudio.clear();
+				m_schedHostAudioStream = {};
 			}
 		}
 	}
