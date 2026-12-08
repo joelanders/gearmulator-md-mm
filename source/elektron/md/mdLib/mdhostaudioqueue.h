@@ -149,21 +149,77 @@ namespace md
 	};
 	using RealtimeHostAudioInputTimeline = HostAudioInputTimeline<RealtimeHostAudioInputQueue::capacity()>;
 
+	// DSP1's codec frames do not reach the host one per frame of machine time. A host block gets up to 7
+	// frames more than it asked for and the next ones as many less, or first less and then more: up to 5
+	// less, a whole small block without a frame (measured after each host block of 1 to 2,048 frames, both
+	// machines, block link on and off). A queue that keeps one host block of frames, as it did, turns each
+	// of these into a silent frame and a frame thrown away once the host block is smaller than the swing.
+	// So the queue keeps frames in hand:
+	// - The first g_hostAudioOutputCushionFrames frames of the codec stream are held back. Frames that are
+	//   up to that many late are still in time for their host block. This delays the output for good, by
+	//   181 microseconds, which Device reports to the host as latency. 8 is the 5 that were seen missing
+	//   plus 3, and no less than the whole swing of either machine's default path (7), so that a stream
+	//   which happens to start at the top of a swing has enough below it.
+	// - Up to g_hostAudioOutputSpareFrames frames stay queued after a host block however small it is, and
+	//   one host block's worth after a larger one, as before. The 16 above the cushion are for frames that
+	//   come early, more than twice the 7 that were seen. They cost queue space and no delay.
+	// - When a frame is later than that, the output stays silent until the cushion is in the queue again.
+	//   No codec frame is dropped for it, so frames that all come at once leave more than the cushion in
+	//   hand.
+	// - A late frame is made up for with the next host block. When the queue holds less than the cushion
+	//   after every chunk of g_hostAudioOutputQuietFrames frames of silence, it is short for good. The
+	//   stream then waits for its cushion as well: nobody hears a few frames more of silence.
+	// The last two put the cushion back after the Monomachine's boot. For half a second, nine seconds in,
+	// DSP1's frames come about 174 at a time when the host blocks are smaller than about 180 frames, and
+	// without these two rules that left three frames or fewer in the queue at some block sizes.
+	inline constexpr uint32_t g_hostAudioOutputCushionFrames = 8;
+	inline constexpr uint32_t g_hostAudioOutputSpareFrames = 24;
+	inline constexpr uint32_t g_hostAudioOutputQuietFrames = 4096;
+
+	// The codec stream as the host hears it. Whoever owns the queue keeps it with the queue.
+	struct HostAudioOutputStream
+	{
+		enum class State : uint8_t
+		{
+			Stopped,	// waits for its cushion, and the silence is nobody's loss: no codec frame yet, the
+						// machine ran without the host, or the queue was short while there was nothing to hear
+			Refilling,	// a frame was too late: silent, and counted as missing, until the cushion is back
+			Playing
+		};
+		State state = State::Stopped;
+		uint32_t quietFrames = 0;	// host frames of silence in a row, up to now, with a short queue after each chunk
+	};
+
+	// What one renderHostAudio call did to the codec stream.
+	struct HostAudioRenderResult
+	{
+		size_t missing = 0;	// output frames left silent because the codec had not delivered them in time
+		size_t trimmed = 0;	// queued frames thrown away after the block to bound what is carried
+	};
+
 	// Drain a scheduler-owned codec queue into six host channels while advancing
 	// the machine by the full requested duration. Existing carry is always older
 	// than newly generated audio and is therefore copied first. Splitting oversized
 	// offline blocks keeps fixed storage bounded without changing machine time.
+	// The stream plays once the cushion is in the queue: what the machine produced beyond it is played at
+	// the end of that chunk, where the newest frame belongs in time.
 	template<size_t Capacity, typename Advance>
-	size_t renderHostAudio(HostAudioQueue<6, Capacity>& _queue,
+	HostAudioRenderResult renderHostAudio(HostAudioQueue<6, Capacity>& _queue,
 		std::array<std::vector<dsp56k::TWord>, 6>& _outputs,
-		const uint32_t _frames, Advance&& _advance)
+		const uint32_t _frames, HostAudioOutputStream& _stream, Advance&& _advance)
 	{
+		static_assert(Capacity > g_hostAudioOutputSpareFrames, "the queue cannot hold the spare frames");
+		static_assert(g_hostAudioOutputSpareFrames >= g_hostAudioOutputCushionFrames, "the cushion would be trimmed");
+		using State = HostAudioOutputStream::State;
+
 		typename HostAudioQueue<6, Capacity>::Frame frame{};
+		HostAudioRenderResult result;
 		uint32_t outputOffset = 0;
 		while(outputOffset < _frames)
 		{
+			// The spare frames can be in the queue while the machine adds a chunk to it
 			const auto chunk = std::min<uint32_t>(_frames - outputOffset,
-				static_cast<uint32_t>(Capacity));
+				static_cast<uint32_t>(Capacity - g_hostAudioOutputSpareFrames));
 			uint32_t chunkOutput = 0;
 			const auto copyAvailable = [&]
 			{
@@ -174,12 +230,58 @@ namespace md
 					++chunkOutput;
 				}
 			};
-			copyAvailable();
+			const auto silent = [&]
+			{
+				for(const auto& output : _outputs)
+				{
+					for(uint32_t i = 0; i < chunk; ++i)
+					{
+						if(output[outputOffset + i])
+							return false;
+					}
+				}
+				return true;
+			};
+			if(_stream.state == State::Playing)
+				copyAvailable();
 			_advance(chunk);
-			copyAvailable();
+			if(_stream.state == State::Playing)
+			{
+				copyAvailable();
+				if(chunkOutput < chunk)
+				{
+					result.missing += chunk - chunkOutput;
+					_stream = {State::Refilling};
+				}
+				else if(_queue.size() >= g_hostAudioOutputCushionFrames || !silent())
+				{
+					_stream.quietFrames = 0;
+				}
+				else if((_stream.quietFrames += chunk) >= g_hostAudioOutputQuietFrames)
+				{
+					_stream = {};
+				}
+			}
+			else if(_queue.size() >= g_hostAudioOutputCushionFrames)
+			{
+				const auto play = _queue.size() - g_hostAudioOutputCushionFrames;
+				chunkOutput = play < chunk ? chunk - static_cast<uint32_t>(play) : 0;
+				if(_stream.state == State::Refilling)
+					result.missing += chunkOutput;
+				_stream = {State::Playing};
+				copyAvailable();
+			}
+			else if(_stream.state == State::Refilling)
+			{
+				result.missing += chunk;
+			}
 			outputOffset += chunk;
 		}
 
-		return _queue.trimTo(std::min<size_t>(_frames, Capacity));
+		// A host block's worth of surplus is kept as before. Below that the spare frames are the limit: a
+		// limit of one host block would throw the cushion away at every small block.
+		result.trimmed = _queue.trimTo(std::min<size_t>(
+			std::max<size_t>(_frames, g_hostAudioOutputSpareFrames), Capacity));
+		return result;
 	}
 }

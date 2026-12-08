@@ -92,10 +92,18 @@ namespace md
 		}
 		void requestRamRecordingMode(RamRecordingMode _mode);
 		RamRecordingMode requestedRamRecordingMode() const { return m_ramRecordingMode; }
+		// Codec frames thrown away on their way to the host, and host output frames
+		// left silent because the codec delivered theirs too late. Either is a click.
 		uint64_t hostAudioOverflowCount() const
 		{
 			return m_schedHostAudioOverflow.load(std::memory_order_relaxed);
 		}
+		uint64_t hostAudioUnderflowCount() const
+		{
+			return m_schedHostAudioUnderflow.load(std::memory_order_relaxed);
+		}
+		// Codec frames carried over from the last host block. Same thread as processAudio.
+		size_t hostAudioQueuedFrames() const { return m_schedHostAudio.size(); }
 		uint64_t hostAudioInputUnderflowCount() const
 		{
 			return hostAudioInputUnderflowCount(0) + hostAudioInputUnderflowCount(1);
@@ -405,10 +413,12 @@ namespace md
 		void     schedCatchUpDspToDsp(uint32_t _consumer, uint32_t _producer);
 		// Compact, preallocated host-facing storage keeps codec draining bounded.
 		// Overflow retains the newest frames and is explicit telemetry; processAudio
-		// drains the queue every callback so stale audio cannot accumulate between blocks.
+		// trims the queue every callback so stale audio cannot accumulate between blocks.
 		RealtimeHostAudioQueue m_schedHostAudio;
 		std::atomic<uint64_t> m_schedHostAudioOverflow{0};
+		std::atomic<uint64_t> m_schedHostAudioUnderflow{0};
 		bool     m_schedHostAudioActive = false;	// retain drained frames for a host callback
+		HostAudioOutputStream m_schedHostAudioStream;	// whether the codec stream plays, see mdhostaudioqueue.h
 		bool     m_schedBoundedJit = true;		// cycle-bounded DSP background slices
 		std::array<RealtimeHostAudioInputTimeline, 2> m_hostAudioInput;
 		std::array<int64_t, 2> m_hostAudioInputClockOrigin{};

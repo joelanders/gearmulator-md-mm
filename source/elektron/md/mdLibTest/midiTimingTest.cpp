@@ -337,11 +337,14 @@ namespace
 			synthLib::Plugin plugin(device.get(), [](synthLib::Device*) {});
 			plugin.setHostSamplerate(44100, 44100);
 			plugin.setBlockSize(512);
-			require(plugin.getLatencyBlocks() == 0 && plugin.getLatencyMidiToOutput() == 0,
+			// Without a latency block, what is left is the output queue's cushion and the input safety frames
+			constexpr uint32_t cushion = md::g_hostAudioOutputCushionFrames;
+			require(plugin.getLatencyBlocks() == 0 && plugin.getLatencyMidiToOutput() == cushion,
 				"synchronous device retained an unrealized default MIDI block");
-			require(plugin.getLatencyInputToOutput() == 64, "input safety latency was lost");
+			require(plugin.getLatencyInputToOutput() == 64 + cushion, "input safety latency was lost");
 			plugin.setLatencyBlocks(1);
-			require(plugin.getLatencyMidiToOutput() == 512 && plugin.getLatencyInputToOutput() == 576,
+			require(plugin.getLatencyMidiToOutput() == 512 + cushion
+				&& plugin.getLatencyInputToOutput() == 576 + cushion,
 				"explicit latency did not update both reports");
 			for(const auto frame : {uint64_t{0}, uint64_t{44100} * 86400 * 2})
 				for(const auto offset : {1u, 63u, 127u, 255u, 511u, 16385u})
