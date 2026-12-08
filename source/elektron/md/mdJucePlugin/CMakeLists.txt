@@ -15,6 +15,7 @@ endif()
 add_compile_definitions(MDMM_DIAGNOSTICS_REVISION="${MDMM_DIAGNOSTICS_REVISION}")
 
 set(SOURCES
+	mdComputerKeyboard.cpp mdComputerKeyboard.h
 	mdController.cpp mdController.h
 	mdEditor.cpp mdEditor.h
 	mdFrontPanelPresentation.h
@@ -45,6 +46,7 @@ set(SOURCES
 	skins/mmSfx60/mmKnobs.rcss
 	skins/mmSfx60/mmSfx60.rcss
 	mdSettingsPanelFeel.cpp mdSettingsPanelFeel.h
+	mdSettingsKeyboard.cpp mdSettingsKeyboard.h
 	mdSettingsPanelMidi.cpp mdSettingsPanelMidi.h
 	mdSettingsAudioInput.cpp mdSettingsAudioInput.h
 )
@@ -70,11 +72,17 @@ file(GLOB MM_SKIN_ASSETS CONFIGURE_DEPENDS
 juce_add_binary_data(mdJucePlugin_BinaryData SOURCES
 	${COMMON_ASSETS} "tus_settings_gui_Machinedrum.rml"
 	"tus_settings_panelmidi_Machinedrum.rml"
+	"tus_settings_keyboard_Machinedrum.rml"
 	"tus_settings_dspaudio_Machinedrum.rml" ${MD_SKIN_ASSETS})
 juce_add_binary_data(mmJucePlugin_BinaryData SOURCES
 	${COMMON_ASSETS} "tus_settings_gui_Monomachine.rml"
 	"tus_settings_panelmidi_Monomachine.rml"
+	"tus_settings_keyboard_Monomachine.rml"
 	"tus_settings_dspaudio_Monomachine.rml" ${MM_SKIN_ASSETS})
+
+if(APPLE)
+	list(APPEND SOURCES mdPanelKeyboard_mac.mm)
+endif()
 
 createJucePlugin(mdJucePlugin "Gearmulator MD" TRUE "Tmdr" mdJucePlugin_BinaryData mdLib)
 createJucePlugin(mmJucePlugin "Gearmulator MM" TRUE "Tmno" mmJucePlugin_BinaryData mdLib)
@@ -113,6 +121,24 @@ endif()
 target_compile_definitions(mmJucePlugin PRIVATE MD_JUCEPLUGIN_MONOMACHINE=1)
 
 if(BUILD_TESTING)
+	foreach(product md mm)
+		add_executable(${product}PanelKeyboardTest mdPanelKeyboardTest.cpp)
+		if(APPLE)
+			target_sources(${product}PanelKeyboardTest PRIVATE mdPanelKeyboardTest_mac.mm)
+		endif()
+		if(product STREQUAL "mm")
+			target_compile_definitions(${product}PanelKeyboardTest PRIVATE MD_KEYBOARD_TEST_MM=1)
+		endif()
+		target_include_directories(${product}PanelKeyboardTest PRIVATE
+			"${CMAKE_SOURCE_DIR}/source" "${CMAKE_SOURCE_DIR}/source/elektron/md")
+		target_link_libraries(${product}PanelKeyboardTest PRIVATE ${product}JucePlugin
+			jucePluginEditorLib juceRmlUi juceUiLib juce_plugin_modules mdLib)
+		add_test(NAME ${product}PanelKeyboardTest COMMAND ${product}PanelKeyboardTest)
+		set_tests_properties(${product}PanelKeyboardTest PROPERTIES
+			LABELS "IntegrationTest;Panel;KeyboardInput")
+		set_property(TARGET ${product}PanelKeyboardTest PROPERTY FOLDER "Elektron/test")
+	endforeach()
+
 	juce_add_plugin(mdProgramChangeProbe
 		PRODUCTS_FOLDER "${CMAKE_BINARY_DIR}/test-products/$<CONFIG>"
 		COMPANY_NAME "Gearmulator" IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE
@@ -189,6 +215,12 @@ if(BUILD_TESTING)
 	add_test(NAME mdPanelMidiMapTest COMMAND mdPanelMidiMapTest)
 	set_tests_properties(mdPanelMidiMapTest PROPERTIES LABELS "UnitTest;Panel;MIDI")
 	set_property(TARGET mdPanelMidiMapTest PROPERTY FOLDER "Elektron/test")
+
+	add_executable(mdComputerKeyboardTest mdComputerKeyboardTest.cpp mdComputerKeyboard.cpp)
+	target_link_libraries(mdComputerKeyboardTest PRIVATE mdLib)
+	add_test(NAME mdComputerKeyboardTest COMMAND mdComputerKeyboardTest)
+	set_tests_properties(mdComputerKeyboardTest PROPERTIES LABELS "UnitTest;Panel;Keyboard")
+	set_property(TARGET mdComputerKeyboardTest PROPERTY FOLDER "Elektron/test")
 
 	add_executable(mdPanelMidiControllerTest mdPanelMidiControllerTest.cpp
 		mdPanelMidiController.cpp mdPanelMidiMap.cpp)

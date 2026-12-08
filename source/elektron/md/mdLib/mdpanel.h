@@ -139,6 +139,8 @@ namespace md
 	{
 		Mouse,
 		Midi,
+		Keyboard,	// computer keyboard holds
+		Navigation,	// the editor's queued press/release pulses (arrow taps, page selection)
 		Count
 	};
 
@@ -163,6 +165,11 @@ namespace md
 			uint8_t mask(const uint8_t _row) const { return m_mixer.mask(m_source, _row); }
 			// Clears this source's bits in one row and returns what the machine must see.
 			PanelPacket releaseRow(const uint8_t _row) { return m_mixer.releaseRow(m_source, _row); }
+			// Clears this source's bits in every row without reporting anything; the caller
+			// sends the rows it changed.
+			void reset() { m_mixer.reset(m_source); }
+			// What the machine sees in a row: every source's bits.
+			PanelPacket combined(const uint8_t _row) const { return { _row, m_mixer.mask(_row) }; }
 
 		private:
 			PanelRowMixer& m_mixer;
@@ -175,6 +182,7 @@ namespace md
 		PanelPacket press(PanelInputSource _source, const PanelPacket& _packet);
 		PanelPacket release(PanelInputSource _source, const PanelPacket& _packet);
 		PanelPacket releaseRow(PanelInputSource _source, uint8_t _row);
+		void reset(PanelInputSource _source);
 
 		uint8_t mask(PanelInputSource _source, uint8_t _row) const;
 		uint8_t mask(uint8_t _row) const;	// all sources
