@@ -13,9 +13,10 @@
 #include <vector>
 
 // The Monomachine block link (mdLib/mmblocklink.h) against the serial path it replaces, on OS 1.32b: it has
-// to engage and carry the link when asked for, and a sine played on a track of either DSP has to come out
-// as loud and as smooth as on the serial path. That the serial path is unchanged with the switch off is
-// checked by comparing renders with the parent's (hash lists), not here: no check in the process sees it.
+// to engage and carry the link unless GEARMULATOR_MM_BLOCK_LINK=0 keeps the serial path, and a sine played on
+// a track of either DSP has to come out as loud and as smooth as on the serial path. That the serial path
+// itself is unchanged is checked by comparing renders with the parent's (hash lists), not here: no check in
+// the process sees it.
 // The waveform of a Monomachine note depends on the sample it starts on, so the two paths cannot be compared
 // sample by sample; a missing or stale word of the link, or a missing output frame, shows as a step in the
 // waveform, which the smoothness measure sees.
@@ -115,7 +116,7 @@ namespace
 	Render render(const std::vector<uint8_t>& _rom, const char* const _path, const bool _blockLink)
 	{
 		// The switch is read when the machine is built
-		setEnvironment("GEARMULATOR_MM_BLOCK_LINK", _blockLink ? "1" : nullptr);
+		setEnvironment("GEARMULATOR_MM_BLOCK_LINK", _blockLink ? nullptr : "0");
 		md::Hardware hardware(_rom, _path, md::MachineModel::Monomachine);
 		setEnvironment("GEARMULATOR_MM_BLOCK_LINK", nullptr);
 		require(hardware.isValid() && hardware.isMonomachine(), "machine was invalid");
@@ -163,7 +164,8 @@ int main()
 		const auto serial = render(rom, path, false);
 		const auto block = render(rom, path, true);
 
-		require(!serial.blockLink, "the block link engaged without GEARMULATOR_MM_BLOCK_LINK=1");
+		require(!serial.blockLink, "GEARMULATOR_MM_BLOCK_LINK=0 did not keep the serial path");
+		require(serial.bursts == 0, "the serial path carried block link bursts");
 		require(block.blockLink, "the block link did not engage on Monomachine OS 1.32b");
 		// two per 16-frame block while the notes play
 		require(block.bursts > 0, "the block link engaged but carried nothing");
