@@ -140,9 +140,14 @@ namespace md
 		uint32_t getChannelCountOut() override;
 		// The synchronous scheduler needs no extra host-block MIDI reserve.
 		uint32_t getDefaultLatencyBlocks() const override { return 0; }
+		// The output queue's cushion delays everything the host hears (mdhostaudioqueue.h)
+		uint32_t getInternalLatencyMidiToOutput() const override
+		{
+			return g_hostAudioOutputCushionFrames;
+		}
 		uint32_t getInternalLatencyInputToOutput() const override
 		{
-			return g_hostAudioInputSafetyFrames;
+			return g_hostAudioInputSafetyFrames + g_hostAudioOutputCushionFrames;
 		}
 		bool setDspClockPercent(uint32_t _percent) override;
 		uint32_t getDspClockPercent() const override;
