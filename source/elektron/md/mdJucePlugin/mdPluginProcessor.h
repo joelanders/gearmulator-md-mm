@@ -1,6 +1,7 @@
 #pragma once
 
 #include "jucePluginEditorLib/pluginProcessor.h"
+#include "mdComputerKeyboard.h"
 #include "mdPanelMidiService.h"
 #include "mdLib/mdtypes.h"
 #include "synthLib/performanceReport.h"
@@ -56,6 +57,7 @@ namespace mdJucePlugin
 		bool rebootMachinedrum(juce::String& _result);
 		juce::String getPlusDrivePersistenceStatus() const;
 		bool serviceFactoryInitialization();
+		bool serviceFormattedPlusDriveReboot();
 		bool serviceProjectStateRestore();
 		std::string getProjectStateRestoreError();
 		void setPerformanceDiagnosticsEnabled(bool _enabled);
@@ -83,6 +85,8 @@ namespace mdJucePlugin
 
 		// Bindings that drive the front panel from this instance's MIDI input.
 		panelMidi::Service& getPanelMidi() { return *m_panelMidi; }
+		// The computer keys the user learned for this machine. Message thread only.
+		computerKeyboard::Map& getComputerKeyboard() { return *m_computerKeyboard; }
 		bool consumeMidiInput(const synthLib::SMidiEvent& _ev) override;
 
 		// Panel row state shared by the editor (mouse) and panel MIDI. Message
@@ -151,6 +155,7 @@ namespace mdJucePlugin
 		bool m_ramRecordingModeChunkSeen = false;
 		md::PanelRowMixer m_panelRows;
 		std::unique_ptr<panelMidi::Service> m_panelMidi;
+		std::unique_ptr<computerKeyboard::Map> m_computerKeyboard;
 		JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioPluginAudioProcessor)
 	};
 }

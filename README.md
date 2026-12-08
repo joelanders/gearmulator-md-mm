@@ -28,6 +28,10 @@ Link to a short demo on Youtube:
 - **Send SysEx File** under the right click menu to send a `.syx` file to the
   machine. The menu shows transfer progress and lets you cancel. Follow the
   machine's normal receive procedure.
+- **Computer keyboard:** play the front panel from the computer keyboard with keys you
+  choose. Nothing is bound until you learn keys in Settings > Computer Keyboard, so any
+  keyboard layout works. On in the standalone apps; off by default in plug-ins, where the
+  DAW uses keys for its own shortcuts. See [computer keyboard](doc/md_mm_computer_keyboard.md).
 - **Panel look and feel:** adjust encoder-drag and mouse-wheel sensitivity in settings.
   An experimental crisp LCD/panel rendering option is also available.
 - **Audio inputs and outputs:** route host audio to the machine's input effects or sampling

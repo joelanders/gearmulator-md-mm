@@ -6,10 +6,12 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "jucePluginEditorLib/pluginEditor.h"
 
+#include "mdComputerKeyboard.h"
 #include "mdFrontPanelPresentation.h"
 #include "mdLcdGesture.h"
 #include "mdLcdInteractionModel.h"
@@ -54,7 +56,7 @@ namespace mdJucePlugin
 	struct EditorIdentityTestAccess;
 
 	class Editor final : public jucePluginEditorLib::Editor, juce::MultiTimer,
-		private juce::FocusChangeListener
+		private juce::FocusChangeListener, private juce::KeyListener
 	{
 	public:
 		Editor(jucePluginEditorLib::Processor& _processor, const jucePluginEditorLib::Skin& _skin);
@@ -82,6 +84,10 @@ namespace mdJucePlugin
 		uint8_t getMachineBaseChannel() const;
 		void applyPixelPerfectPanel();
 		void applyLcdInteraction();
+		void applyComputerKeyboard();
+		bool isComputerKeyboardEnabled() const { return m_computerKeyboardEnabled; }
+		computerKeyboard::Map& getComputerKeyboard() const;
+		bool isStandalone() const;
 		void loadInstalledFactoryStorage();
 		void chooseStorageImage();
 		void restorePreviousStorage();
@@ -153,6 +159,12 @@ namespace mdJucePlugin
 		void cancelPanelInputGestures();
 		void releaseAllPanelInputs();
 		void globalFocusChanged(juce::Component* _focusedComponent) override;
+		bool keyPressed(const juce::KeyPress& _key, juce::Component*) override;
+		bool keyStateChanged(bool _isKeyDown, juce::Component*) override;
+		bool panelKeyboardAllowed();
+		void refreshKeyboardFeedback(const std::string& id);
+		bool setPanelKey(int _keyCode, bool _pressed, int _nativeKeyCode = -1, bool _repeat = false);
+		bool releaseInactivePanelKeys(juce::ModifierKeys _modifiers, int _releasedNativeKeyCode = -1);
 		void queuePanelPulse(md::PanelControl _control, int _count = 1);
 		void servicePanelQueue();
 		void servicePanelNavigation();
@@ -231,6 +243,22 @@ namespace mdJucePlugin
 		uint64_t m_ledResyncSequence = 0;
 
 		md::PanelRowMixer::Port m_panelRows;	// the mouse's share of the processor's panel rows
+		// Keyboard and mouse holds own their bits independently, including when
+		// both inputs hold the same control. The processor's PanelRowMixer combines them.
+		md::PanelRowMixer::Port m_keyboardPanelRows;	// the keyboard's share
+		// Queued pulses own their bits too, so a pulse's release keeps a mouse,
+		// keyboard or MIDI press of the same button down.
+		md::PanelRowMixer::Port m_navigationRows;
+		// Keys held down that press a panel control (see computerKeyboard::Map for the bindings).
+		struct KeyboardPanelKey
+		{
+			int keyCode;
+			int nativeKeyCode;
+			md::PanelPacket packet;
+			std::string feedbackId;
+		};
+		std::vector<KeyboardPanelKey> m_keyboardPanelKeys;
+		bool m_computerKeyboardEnabled = false;	// see computerKeyboard::configKey
 		juceRmlUi::ElemButton* m_patternBankButton = nullptr;
 		std::optional<md::PanelPacket> m_patternBankPacket;
 		Rml::Element* m_panelGestureElement = nullptr;
@@ -256,6 +284,7 @@ namespace mdJucePlugin
 			bool press = false;
 		};
 		std::deque<PanelStep> m_panelSteps;
+		std::optional<md::PanelPacket> m_navigationPress;
 		int m_panelSettleTicks = 0;
 		panelAffordances::PendingTarget<panelAffordances::g_machinedrumDataPages.size()>
 			m_machinedrumDataPageTarget;
