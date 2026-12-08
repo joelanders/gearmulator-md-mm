@@ -53,9 +53,11 @@ namespace md
 
 	void Hardware::mmBlockLinkInstall()
 	{
-		// Off unless asked for: not bit-identical to the serial path, measured in render tools only.
+		// On by default like the Machinedrum's (blockLinkInstall), with the serial path kept as the fallback and
+		// as the reference for A/B comparisons. Its audio is the same sound as the serial path's but not the same
+		// samples (mmBlockLinkFirmwareTest compares the two).
 		const auto* const env = std::getenv("GEARMULATOR_MM_BLOCK_LINK");
-		m_mmBlockLink.enabled = env != nullptr && std::strcmp(env, "1") == 0
+		m_mmBlockLink.enabled = (env == nullptr || std::strcmp(env, "0") != 0)
 			&& isMonomachine() && m_firmwareFingerprint == g_mmOs132bFingerprint;
 		if(!m_mmBlockLink.enabled)
 			return;
