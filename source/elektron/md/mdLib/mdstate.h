@@ -43,6 +43,13 @@ namespace md
 	bool encodeState(std::vector<uint8_t>& _state,
 		const std::vector<uint8_t>& _patchRam, MachineModel _model,
 		synthLib::StateType _type, const std::vector<uint8_t>& _userFlash);
+	// The same for a machine running the firmware image with _romFingerprint. A custom
+	// firmware writes version 6, which names its image and restores only into that image.
+	// The official OS keeps writing version 2, which restores into the official image only.
+	bool encodeState(std::vector<uint8_t>& _state,
+		const std::vector<uint8_t>& _patchRam, MachineModel _model,
+		synthLib::StateType _type, const std::vector<uint8_t>& _userFlash,
+		uint64_t _romFingerprint);
 
 	// Machinedrum UW state extends the patch-RAM snapshot with sectors that differ
 	// from the initialized factory-flash baseline. The matching ROM and factory
@@ -80,7 +87,7 @@ namespace md
 	bool decodeState(std::vector<uint8_t>& _patchRam, const std::vector<uint8_t>& _state,
 		MachineModel _expectedModel, synthLib::StateType _expectedType);
 
-	// Decode legacy version-1 patch RAM, version-2 MM patch RAM plus user flash,
+	// Decode legacy version-1 patch RAM, version-2/6 MM patch RAM plus user flash,
 	// the version-3/4 MD sparse-flash formats, or version-5 MD sparse flash plus
 	// +Drive (and the equivalent alpha.7/alpha.8 60-byte version-4 layout). An MD
 	// overlay remains deferred until its factory baseline is available.

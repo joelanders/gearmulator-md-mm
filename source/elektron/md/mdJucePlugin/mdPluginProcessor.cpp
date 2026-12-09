@@ -23,6 +23,8 @@
 #include "juce_audio_utils/juce_audio_utils.h"
 #include "juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h"
 
+#include <algorithm>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -201,6 +203,15 @@ namespace mdJucePlugin
 				&& capturePlusDrivePersistenceSnapshot(true, preservedEpoch,
 					preservedGeneration, preservedDirty, preservedDrive);
 		}
+
+		{
+			const std::lock_guard lock(m_firmwareMutex);
+			m_missingFirmware.clear();
+		}
+		// A project saved before custom firmware existed, or one that names none, runs the official OS. Switching
+		// before the chunks are read lets the device state restore into it.
+		if(!_sourceBuffer.empty() && getFirmwareIndex() != 0 && !hasFirmwareChunk(_sourceBuffer))
+			selectFirmware(0);
 
 		const auto previous = getRamRecordingMode();
 		m_ramRecordingModeChunkSeen = false;
@@ -725,7 +736,7 @@ namespace mdJucePlugin
 		EphemeralConfig _config, const bool _allowMcpServer) :
 		AudioPluginAudioProcessor(_model, std::vector<uint8_t>{}, _allowMcpServer, true,
 			std::move(_config.deviceHomePath), std::move(_config.standalonePlusDriveFile),
-			std::move(_config.rescueFolder))
+			std::move(_config.rescueFolder), std::move(_config.firmwareFolder))
 	{
 	}
 
@@ -734,7 +745,8 @@ namespace mdJucePlugin
 		const bool _ephemeralConfig,
 		std::optional<std::string> _deviceHomePath,
 		juce::File _standalonePlusDriveFile,
-		std::optional<std::string> _rescueFolder) :
+		std::optional<std::string> _rescueFolder,
+		std::optional<std::string> _firmwareFolder) :
 		Processor(createBusesProperties(),
 			getOptions(_model, _ephemeralConfig), makeProcessorProperties(_model),
 			_allowMcpServer, _ephemeralConfig
@@ -754,6 +766,8 @@ namespace mdJucePlugin
 				.getChildFile(baseDataFolderName(_model)).getChildFile("roms");
 			synthLib::RomLoader::addSearchPath(normalRoms.getFullPathName().toStdString() + "/");
 		}
+		initializeFirmwareImages(_ephemeralConfig ? _firmwareFolder
+			: std::optional<std::string>(getDataFolder() + "firmware"));
 		if(m_model == md::MachineModel::Machinedrum)
 			m_ramRecordingMode.store(
 				static_cast<uint8_t>(md::RamRecordingMode::CompleteTail),
@@ -867,6 +881,9 @@ namespace mdJucePlugin
 
 	AudioPluginAudioProcessor::~AudioPluginAudioProcessor()
 	{
+		m_firmwareJobCancel = true;
+		if(m_firmwareJob.joinable())
+			m_firmwareJob.join();
 		stopTimer();
 		// Final standalone checkpoint flush while the device still exists.
 		if(m_standalonePlusDrive)
@@ -1164,6 +1181,9 @@ namespace mdJucePlugin
 		if(error.empty() || generation == m_reportedRestoreFailureGeneration)
 			return false;
 		m_reportedRestoreFailureGeneration = generation;
+		if(const auto missing = getMissingFirmware(); !missing.empty())
+			error = "This project runs the custom firmware " + missing + ", which is not installed here. Install it on "
+				"the Firmware page of the settings, then load the project again.\n\n" + error;
 		if(std::string rescued; rescueUnloadedState(generation, rescued))
 			error += "\n\nThe project that could not be loaded was kept in " + rescued + ", so it is not lost.";
 		reportProjectStateRestoreFailure(error);
@@ -1377,16 +1397,314 @@ namespace mdJucePlugin
 		synthLib::DeviceCreateParams params = _params;
 		params.customData = md::deviceCustomData(m_model);
 		params.homePath = m_deviceHomePath ? *m_deviceHomePath : getDataFolder();
-		auto d = std::make_unique<md::Device>(params, m_initialPatchRam);
-		if(!d->isValid())
-			throw synthLib::DeviceException(synthLib::DeviceError::FirmwareMissing,
+
+		const auto missingRom = [this]
+		{
+			return synthLib::DeviceException(synthLib::DeviceError::FirmwareMissing,
 				std::string("A ") + productName(m_model) +
 				" firmware rom (8 MB .bin) is required, but was not found.\n\n"
 				"Do NOT discuss firmware or ROMs in Discord. "
 				"Do not request or share files or download links, "
 				"or ask for help obtaining or installing firmware.");
+		};
+
+		// The firmware selected, and what a switch to it hands over: the image built already and the memory of
+		// the machine that runs now.
+		const auto index = getFirmwareIndex();
+		std::string firmwareId;
+		std::shared_ptr<const std::vector<uint8_t>> image;
+		std::vector<uint8_t> carriedState;
+		{
+			const std::lock_guard lock(m_firmwareMutex);
+			if(index < m_firmwareIds.size())
+				firmwareId = m_firmwareIds[index];
+			if(m_firmwareSwitchIndex && *m_firmwareSwitchIndex == index)
+			{
+				image = m_firmwareSwitchImage;
+				carriedState = std::move(m_firmwareSwitchState);
+				m_firmwareSwitchIndex.reset();
+				m_firmwareSwitchImage.reset();
+				m_firmwareSwitchState.clear();
+			}
+		}
+		if(!firmwareId.empty())
+		{
+			if(!image)
+			{
+				const auto official = md::RomLoader::findROM(m_model);
+				if(!official.isValid())
+					throw missingRom();
+				std::string error;
+				image = m_firmwareStore->image(firmwareId, official.data(), error);
+				if(!image)
+					throw synthLib::DeviceException(synthLib::DeviceError::FirmwareMissing,
+						"The custom firmware " + firmwareId + " could not be prepared.\n\n" + error);
+			}
+			params.romData = *image;
+			params.romName = firmwareId;
+		}
+		else
+		{
+			image.reset();
+		}
+
+		auto d = std::make_unique<md::Device>(params, m_initialPatchRam);
+		if(!d->isValid())
+			throw missingRom();
+		// The machine falls back to the official image if it does not take the one passed in.
+		const auto running = d->getHardware().firmwareFingerprint();
+		if(image && running != md::RomLoader::fingerprint(*image))
+			throw synthLib::DeviceException(synthLib::DeviceError::FirmwareMissing,
+				"The custom firmware " + firmwareId + " was not accepted by the emulated machine.");
+		if(!carriedState.empty() && !d->setState(carriedState, synthLib::StateTypeGlobal))
+			throw synthLib::DeviceException(synthLib::DeviceError::Unknown,
+				"The memory of the machine could not be carried over to the new firmware.");
+		{
+			const std::lock_guard lock(m_firmwareMutex);
+			// The state of a machine with other firmware does not restore into this one: a firmware switch brings
+			// its own (above), a project load restores the project's next.
+			if(m_runningFirmwareFingerprint && *m_runningFirmwareFingerprint != running)
+				d->skipNextHandedOverState();
+			m_runningFirmwareFingerprint = running;
+			m_firmwareImage = image;
+		}
 		d->setRamRecordingMode(getRamRecordingMode());
 		return d.release();
+	}
+
+	void AudioPluginAudioProcessor::initializeFirmwareImages(const std::optional<std::string>& _folder)
+	{
+		m_firmwareStore = std::make_unique<customFirmware::Store>(_folder
+			? juce::File(juce::String::fromUTF8(_folder->c_str())) : juce::File(), m_model);
+		std::vector<std::string> names{m_model == md::MachineModel::Monomachine
+			? "Official OS 1.32b" : "Official OS 1.63"};
+		{
+			const std::lock_guard lock(m_firmwareMutex);
+			m_firmwareIds = {std::string()};
+			for(const auto& installed : m_firmwareStore->list())
+			{
+				m_firmwareIds.push_back(installed.name);
+				names.push_back(installed.name);
+			}
+		}
+
+		// The package name and the fingerprint of the image: the name finds the firmware, the fingerprint is
+		// there to tell a rebuilt image from the one the project ran.
+		FirmwareChunk chunk{"ROM ", 1,
+			[this](baseLib::BinaryStream& _stream, const uint32_t _index)
+			{
+				std::string id;
+				uint64_t fingerprint = 0;
+				{
+					const std::lock_guard lock(m_firmwareMutex);
+					if(_index < m_firmwareIds.size())
+						id = m_firmwareIds[_index];
+					if(m_runningFirmwareFingerprint)
+						fingerprint = *m_runningFirmwareFingerprint;
+				}
+				_stream.write(id);
+				_stream.write(fingerprint);
+			},
+			[this](baseLib::BinaryStream& _stream, uint32_t) -> std::optional<uint32_t>
+			{
+				const auto id = _stream.readString();
+				(void)_stream.read<uint64_t>();
+				// Installed by another instance meanwhile, perhaps.
+				refreshInstalledFirmware();
+				const std::lock_guard lock(m_firmwareMutex);
+				const auto it = std::find(m_firmwareIds.begin(), m_firmwareIds.end(), id);
+				if(it != m_firmwareIds.end())
+					return static_cast<uint32_t>(it - m_firmwareIds.begin());
+				m_missingFirmware = id;
+				return std::nullopt;
+			}};
+		setFirmwareImages(std::move(names), std::move(chunk));
+	}
+
+	bool AudioPluginAudioProcessor::hasFirmwareChunk(const std::vector<uint8_t>& _sourceBuffer) const
+	{
+		// The size of the oldest state, which holds two gains and no chunks.
+		if(_sourceBuffer.size() <= sizeof(float) * 2 + sizeof(uint32_t))
+			return false;
+		bool found = false;
+		baseLib::BinaryStream stream(_sourceBuffer);
+		baseLib::ChunkReader reader(stream);
+		reader.add("ROM ", std::numeric_limits<uint32_t>::max(), [&found](baseLib::BinaryStream&, uint32_t)
+		{
+			found = true;
+		});
+		(void)reader.tryRead();
+		return found;
+	}
+
+	std::vector<std::string> AudioPluginAudioProcessor::getFirmwareIds() const
+	{
+		const std::lock_guard lock(m_firmwareMutex);
+		return m_firmwareIds;
+	}
+
+	void AudioPluginAudioProcessor::refreshInstalledFirmware()
+	{
+		std::vector<std::string> added;
+		{
+			const std::lock_guard lock(m_firmwareMutex);
+			for(const auto& installed : m_firmwareStore->list())
+			{
+				if(std::find(m_firmwareIds.begin(), m_firmwareIds.end(), installed.name) != m_firmwareIds.end())
+					continue;
+				m_firmwareIds.push_back(installed.name);
+				added.push_back(installed.name);
+			}
+		}
+		addFirmwareImages(std::move(added));
+	}
+
+	std::vector<uint8_t> AudioPluginAudioProcessor::getOfficialFirmwareImage() const
+	{
+		const auto rom = md::RomLoader::findROM(m_model);
+		return rom.isValid() ? rom.data() : std::vector<uint8_t>{};
+	}
+
+	std::string AudioPluginAudioProcessor::getMissingFirmware() const
+	{
+		const std::lock_guard lock(m_firmwareMutex);
+		return m_missingFirmware;
+	}
+
+	bool AudioPluginAudioProcessor::startFirmwareJob(std::function<void(const std::atomic<bool>& _cancel)> _job)
+	{
+		if(m_firmwareJobRunning.load())
+			return false;
+		if(m_firmwareJob.joinable())
+			m_firmwareJob.join();
+		m_firmwareJobRunning = true;
+		m_firmwareJob = std::thread([this, job = std::move(_job)]
+		{
+			try
+			{
+				job(m_firmwareJobCancel);
+			}
+			catch(...)
+			{
+			}
+			m_firmwareJobRunning = false;
+		});
+		return true;
+	}
+
+	bool AudioPluginAudioProcessor::switchFirmware(const uint32_t _index,
+		std::shared_ptr<const std::vector<uint8_t>> _image, std::string& _result)
+	{
+		_result.clear();
+		const auto ids = getFirmwareIds();
+		const auto names = getFirmwareNames();
+		if(_index >= ids.size() || _index >= names.size())
+		{
+			_result = "That firmware is not installed.";
+			return false;
+		}
+		const auto current = getFirmwareIndex();
+		if(_index == current)
+			return true;
+		const auto currentName = current < names.size() ? names[current] : std::string("the current firmware");
+
+		std::unique_lock operationLock(m_storageLoadMutex, std::try_to_lock);
+		if(!operationLock.owns_lock())
+		{
+			_result = "Another machine operation is still running. Try again once it has finished.";
+			return false;
+		}
+
+		// The image to switch to.
+		std::shared_ptr<const std::vector<uint8_t>> target = _index ? std::move(_image) : nullptr;
+		if(!target)
+		{
+			auto official = getOfficialFirmwareImage();
+			if(official.empty())
+			{
+				_result = "The official firmware image was not found.";
+				return false;
+			}
+			if(_index == 0)
+			{
+				target = std::make_shared<const std::vector<uint8_t>>(std::move(official));
+			}
+			else
+			{
+				std::string error;
+				target = m_firmwareStore->image(ids[_index], official, error);
+				if(!target)
+				{
+					_result = error;
+					return false;
+				}
+			}
+		}
+
+		// The project as it is now, in a file that loads back as a project.
+		std::string backup;
+		if(m_rescueFolder)
+		{
+			juce::MemoryBlock state;
+			getStateInformation(state);
+			const auto folder = juce::File(juce::String::fromUTF8(m_rescueFolder->c_str()));
+			const auto file = folder.getChildFile(juce::String(std::string(productName(m_model)))
+				+ " before firmware switch " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H-%M-%S") + ".state")
+				.getNonexistentSibling();
+			if(state.isEmpty() || !folder.createDirectory() || !file.replaceWithData(state.getData(), state.getSize()))
+			{
+				_result = "The project could not be backed up to " + folder.getFullPathName().toStdString()
+					+ ", so the firmware was not switched.";
+				return false;
+			}
+			backup = file.getFullPathName().toStdString();
+		}
+
+		std::vector<uint8_t> carried;
+		std::string error;
+		const bool encoded = getPlugin().withDeviceLocked([&](synthLib::Device* const _device)
+		{
+			auto* const device = dynamic_cast<md::Device*>(_device);
+			if(!device || !device->isValid())
+			{
+				error = "The machine is not running.";
+				return false;
+			}
+			if(device->getHardware().isFactoryFlashInitializationExpected())
+			{
+				error = "Wait until the machine has finished starting.";
+				return false;
+			}
+			return device->encodeFirmwareMigrationState(carried, *target, error);
+		});
+		if(!encoded)
+		{
+			_result = error;
+			return false;
+		}
+
+		{
+			const std::lock_guard lock(m_firmwareMutex);
+			m_firmwareSwitchIndex = _index;
+			m_firmwareSwitchImage = _index ? target : nullptr;
+			m_firmwareSwitchState = std::move(carried);
+		}
+		const bool switched = selectFirmware(_index);
+		{
+			const std::lock_guard lock(m_firmwareMutex);
+			m_firmwareSwitchIndex.reset();
+			m_firmwareSwitchImage.reset();
+			m_firmwareSwitchState.clear();
+		}
+		if(!switched)
+		{
+			_result = "The firmware was not switched. The machine still runs " + currentName + ".";
+			return false;
+		}
+		_result = "The machine now runs " + names[_index] + ".";
+		if(!backup.empty())
+			_result += " The project as it was before is kept in " + backup + ".";
+		return true;
 	}
 
 	void AudioPluginAudioProcessor::setRamRecordingMode(md::RamRecordingMode _mode)
@@ -1416,6 +1734,17 @@ namespace mdJucePlugin
 	{
 		Processor::getRemoteDeviceParams(_params);
 		_params.customData = md::deviceCustomData(m_model);
+
+		{
+			const std::lock_guard lock(m_firmwareMutex);
+			const auto index = getFirmwareIndex();
+			if(m_firmwareImage && index < m_firmwareIds.size() && !m_firmwareIds[index].empty())
+			{
+				_params.romData = *m_firmwareImage;
+				_params.romName = m_firmwareIds[index];
+				return;
+			}
+		}
 
 		auto rom = md::RomLoader::findROM(m_model);
 
