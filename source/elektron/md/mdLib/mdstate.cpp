@@ -16,6 +16,11 @@ namespace md
 		constexpr uint16_t g_version1HeaderSize = 20;
 		constexpr uint16_t g_version2 = 2;
 		constexpr uint16_t g_version2HeaderSize = 28;
+		// Version 6 is Monomachine version 2 plus the FNV-1a fingerprint of the firmware image
+		// that wrote it, used when that is not the official OS 1.32b. Such a state restores only
+		// into the same image; version 2 restores into the official image only.
+		constexpr uint16_t g_version6 = 6;
+		constexpr uint16_t g_version6HeaderSize = 36;
 		constexpr uint16_t g_version3 = 3;
 		constexpr uint16_t g_version4 = 4;
 		constexpr uint16_t g_version3HeaderSize = 52;
@@ -189,25 +194,41 @@ namespace md
 
 		bool decodeVersion2(DecodedState& _decoded,
 			const std::vector<uint8_t>& _state,
+			const std::vector<uint8_t>& _romBaseline,
 			const MachineModel _expectedModel,
 			const synthLib::StateType _expectedType)
 		{
+			if(_state.size() < 8)
+				return false;
+			const auto version = readU16(_state, 4);
+			const auto headerSize = version == g_version6 ? g_version6HeaderSize : g_version2HeaderSize;
 			if(_expectedModel != MachineModel::Monomachine
-				|| _state.size() < g_version2HeaderSize || !hasMagic(_state)
-				|| readU16(_state, 4) != g_version2
-				|| readU16(_state, 6) != g_version2HeaderSize
+				|| (version != g_version2 && version != g_version6)
+				|| _state.size() < headerSize || !hasMagic(_state)
+				|| readU16(_state, 6) != headerSize
 				|| _state[8] != modelTag(_expectedModel)
 				|| _state[9] != static_cast<uint8_t>(_expectedType)
 				|| readU16(_state, 10) != 0)
 				return false;
+			// Kits, patterns and songs belong to the firmware that wrote them. Without a firmware
+			// image to compare with (tests, tools), version 2 is read as before.
+			if(version == g_version6)
+			{
+				if(_romBaseline.empty() || readU64(_state, 28) != fingerprint(_romBaseline))
+					return false;
+			}
+			else if(!_romBaseline.empty() && fingerprint(_romBaseline) != g_mmOs132bFingerprint)
+			{
+				return false;
+			}
 			const auto patchSize = readU32(_state, 12);
 			const auto userFlashSize = readU32(_state, 20);
 			if(patchSize != g_patchRamStateSize
 				|| userFlashSize != g_mmUserFlashStateSize
-				|| _state.size() != static_cast<size_t>(g_version2HeaderSize)
+				|| _state.size() != static_cast<size_t>(headerSize)
 					+ patchSize + userFlashSize)
 				return false;
-			const auto* const patch = _state.data() + g_version2HeaderSize;
+			const auto* const patch = _state.data() + headerSize;
 			const auto* const userFlash = patch + patchSize;
 			if(readU32(_state, 16) != crc32(patch, patchSize)
 				|| readU32(_state, 24) != crc32(userFlash, userFlashSize))
@@ -322,20 +343,29 @@ namespace md
 		const synthLib::StateType _type,
 		const std::vector<uint8_t>& _userFlash)
 	{
+		return encodeState(_state, _patchRam, _model, _type, _userFlash, g_mmOs132bFingerprint);
+	}
+
+	bool encodeState(std::vector<uint8_t>& _state,
+		const std::vector<uint8_t>& _patchRam, const MachineModel _model,
+		const synthLib::StateType _type,
+		const std::vector<uint8_t>& _userFlash, const uint64_t _romFingerprint)
+	{
 		if(_patchRam.size() != g_patchRamStateSize || !validStateType(_type))
 			return false;
 		const bool containsUserFlash = !_userFlash.empty();
 		if(containsUserFlash && (_model != MachineModel::Monomachine
 			|| _userFlash.size() != g_mmUserFlashStateSize))
 			return false;
+		const bool customFirmware = containsUserFlash && _romFingerprint != g_mmOs132bFingerprint;
 
 		const auto originalSize = _state.size();
-		const auto headerSize = containsUserFlash
-			? g_version2HeaderSize : g_version1HeaderSize;
+		const auto headerSize = customFirmware ? g_version6HeaderSize
+			: containsUserFlash ? g_version2HeaderSize : g_version1HeaderSize;
 		_state.reserve(originalSize + headerSize + _patchRam.size()
 			+ _userFlash.size());
 		_state.insert(_state.end(), g_magic.begin(), g_magic.end());
-		appendU16(_state, containsUserFlash ? g_version2 : g_version1);
+		appendU16(_state, customFirmware ? g_version6 : containsUserFlash ? g_version2 : g_version1);
 		appendU16(_state, headerSize);
 		_state.push_back(modelTag(_model));
 		_state.push_back(static_cast<uint8_t>(_type));
@@ -347,6 +377,8 @@ namespace md
 			appendU32(_state, static_cast<uint32_t>(_userFlash.size()));
 			appendU32(_state, crc32(_userFlash.data(), _userFlash.size()));
 		}
+		if(customFirmware)
+			appendU64(_state, _romFingerprint);
 		_state.insert(_state.end(), _patchRam.begin(), _patchRam.end());
 		_state.insert(_state.end(), _userFlash.begin(), _userFlash.end());
 		return true;
@@ -462,8 +494,8 @@ namespace md
 			_decoded = std::move(decoded);
 			return true;
 		}
-		if(readU16(_state, 4) == g_version2)
-			return decodeVersion2(_decoded, _state, _expectedModel, _expectedType);
+		if(readU16(_state, 4) == g_version2 || readU16(_state, 4) == g_version6)
+			return decodeVersion2(_decoded, _state, _romBaseline, _expectedModel, _expectedType);
 		const auto version = readU16(_state, 4);
 		if(version != g_version3 && version != g_version4 && version != g_version5)
 			return false;

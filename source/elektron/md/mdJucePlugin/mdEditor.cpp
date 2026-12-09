@@ -6,6 +6,7 @@
 #include "mdPluginProcessor.h"
 #include "mdSettingsAudioInput.h"
 #include "mdSettingsKeyboard.h"
+#include "mdSettingsFirmware.h"
 #include "mdSettingsPanelFeel.h"
 #include "mdSettingsPanelMidi.h"
 #include "mdPixelPerfectPanel.h"
@@ -1382,7 +1383,8 @@ namespace mdJucePlugin
 			}
 		}
 		position = _plugins.insert(position, std::make_unique<SettingsPanelMidi>(*this));
-		_plugins.insert(position + 1, std::make_unique<SettingsKeyboard>(*this));
+		position = _plugins.insert(position + 1, std::make_unique<SettingsKeyboard>(*this));
+		_plugins.insert(position + 1, std::make_unique<SettingsFirmware>(*this));
 	}
 
 	std::string Editor::getSettingsTemplateSuffix() const

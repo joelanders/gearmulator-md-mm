@@ -46,7 +46,7 @@ namespace md
 		if(_romData.empty())
 			return RomLoader::findROM(_model);
 		Rom rom(_romData, _romName);
-		if(rom.isValid() && RomLoader::isRomForModel(rom.data(), _model))
+		if(rom.isValid() && RomLoader::isAcceptedImage(rom.data(), _model))
 			return rom;
 		return RomLoader::findROM(_model);
 	}

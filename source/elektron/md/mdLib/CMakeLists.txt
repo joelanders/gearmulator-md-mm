@@ -11,6 +11,7 @@ set(SOURCES
 	mdautomation.cpp mdautomation.h
 	mdautomationsync.cpp mdautomationsync.h
 	mdblocklink.cpp mdblocklink.h
+	mdcfw.cpp mdcfw.h
 	mmblocklink.cpp mmblocklink.h
 	mddevice.cpp mddevice.h
 	mddsp.cpp mddsp.h
@@ -21,6 +22,7 @@ set(SOURCES
 	mdmc.cpp mdmc.h
 	mdmemorymap.h
 	mdmidiprotocol.h
+	mdnrv2b.cpp mdnrv2b.h
 	mdsysexautomation.cpp mdsysexautomation.h
 	mdrealtimemidiqueue.h
 	mdpanel.cpp mdpanel.h
