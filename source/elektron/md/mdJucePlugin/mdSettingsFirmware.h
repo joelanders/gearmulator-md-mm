@@ -37,7 +37,7 @@ namespace mdJucePlugin
 		~SettingsFirmware() override;
 
 		std::string getCategoryName() const override { return "Firmware"; }
-		std::string getTemplateName() const override { return "tus_settings_firmware"; }
+		std::string getTemplateName() const override;
 
 		void createUi(Rml::Element* _root) override;
 

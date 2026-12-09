@@ -174,7 +174,7 @@ namespace mdJucePlugin::customFirmware
 				release.published = stringProperty(r, "published_at");
 				release.assetName = name;
 				release.assetUrl = stringProperty(a, "browser_download_url");
-				release.assetSize = static_cast<int64_t>(a["size"]);
+				release.assetSize = static_cast<int64_t>(static_cast<juce::int64>(a["size"]));
 				if(release.assetUrl.rfind("https://github.com/", 0) == 0)
 					releases.push_back(std::move(release));
 				break;

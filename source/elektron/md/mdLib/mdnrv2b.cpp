@@ -209,13 +209,16 @@ namespace md::nrv2b
 			std::vector<int64_t> m_last2;
 		};
 
+		// MSVC does not let a local struct's member initializer use a constant of the function.
+		constexpr uint64_t g_unreached = std::numeric_limits<uint64_t>::max();
+
 		std::vector<Token> parseOptimal(const std::vector<uint8_t>& _plain)
 		{
 			const size_t n = _plain.size();
-			constexpr uint64_t inf = std::numeric_limits<uint64_t>::max();
+			constexpr uint64_t inf = g_unreached;
 			struct Node
 			{
-				uint64_t cost = inf;
+				uint64_t cost = g_unreached;
 				uint32_t length = 0;
 				uint32_t offset = 0;
 				uint32_t last = 1;	// last offset after reaching this position

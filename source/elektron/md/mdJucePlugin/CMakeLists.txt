@@ -75,13 +75,13 @@ juce_add_binary_data(mdJucePlugin_BinaryData SOURCES
 	${COMMON_ASSETS} "tus_settings_gui_Machinedrum.rml"
 	"tus_settings_panelmidi_Machinedrum.rml"
 	"tus_settings_keyboard_Machinedrum.rml"
-	"tus_settings_firmware.rml"
+	"tus_settings_firmware_Machinedrum.rml"
 	"tus_settings_dspaudio_Machinedrum.rml" ${MD_SKIN_ASSETS})
 juce_add_binary_data(mmJucePlugin_BinaryData SOURCES
 	${COMMON_ASSETS} "tus_settings_gui_Monomachine.rml"
 	"tus_settings_panelmidi_Monomachine.rml"
 	"tus_settings_keyboard_Monomachine.rml"
-	"tus_settings_firmware.rml"
+	"tus_settings_firmware_Monomachine.rml"
 	"tus_settings_dspaudio_Monomachine.rml" ${MM_SKIN_ASSETS})
 
 if(APPLE)

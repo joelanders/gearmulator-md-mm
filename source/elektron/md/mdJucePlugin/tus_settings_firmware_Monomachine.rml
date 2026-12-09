@@ -1,4 +1,4 @@
-<template name="tus_settings_firmware">
+<template name="tus_settings_firmware_Monomachine">
 <head>
 </head>
 <body>
@@ -22,7 +22,12 @@
 	<settingsspacer1/>
 	<div class="settings-hlayout">
 		<button id="btFirmwareCheck" class="button">Check for releases</button>
-		<combo id="firmwareReleases" class="settings-combo-small" style="width: 24em;">
+		<button id="btFirmwareReleasesPage" class="button">Open releases page</button>
+		<button id="btFirmwareFolder" class="button">Show folder</button>
+	</div>
+	<settingsspacer1/>
+	<div class="settings-hlayout">
+		<combo id="firmwareReleases" class="settings-combo-small" style="width: 22em;">
 			<combotext>-</combotext>
 		</combo>
 		<button id="btFirmwareInstall" class="button">Install</button>
@@ -30,8 +35,6 @@
 	<settingsspacer1/>
 	<div class="settings-hlayout">
 		<button id="btFirmwareInstallFile" class="button">Install from file...</button>
-		<button id="btFirmwareReleasesPage" class="button">Open releases page</button>
-		<button id="btFirmwareFolder" class="button">Show folder</button>
 	</div>
 	<settingsspacer1/>
 	<label id="firmwareStatus" style="display: block;"> </label>

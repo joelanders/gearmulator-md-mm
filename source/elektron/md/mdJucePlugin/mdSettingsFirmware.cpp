@@ -39,6 +39,12 @@ namespace mdJucePlugin
 		stopTimer();
 	}
 
+	std::string SettingsFirmware::getTemplateName() const
+	{
+		// The editor loads only the settings templates whose file name carries the product name
+		return "tus_settings_firmware_" + m_editor.getSettingsTemplateSuffix();
+	}
+
 	AudioPluginAudioProcessor& SettingsFirmware::processor() const
 	{
 		return static_cast<AudioPluginAudioProcessor&>(m_editor.getProcessor());
@@ -55,7 +61,14 @@ namespace mdJucePlugin
 		{
 			m_installed->onValueChanged.addListener([this](const float _value)
 			{
-				onInstalledSelected(static_cast<int>(_value));
+				if(m_updatingInstalled)
+					return;
+				// Handled after the combo's own change: onInstalledSelected selects the running firmware again,
+				// and from inside the change the combo would then set the chosen index again, without end.
+				ref().post([index = static_cast<int>(_value)](SettingsFirmware& _page)
+				{
+					_page.onInstalledSelected(index);
+				});
 			});
 		}
 
@@ -126,7 +139,7 @@ namespace mdJucePlugin
 		{
 			const auto name = packageName(release);
 			auto text = name;
-			if(release.prerelease)
+			if(release.prerelease && name.find("beta") == std::string::npos)
 				text += " (beta)";
 			if(std::find(ids.begin(), ids.end(), name) != ids.end())
 				text += " - installed";
