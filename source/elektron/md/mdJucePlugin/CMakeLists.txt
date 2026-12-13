@@ -52,9 +52,11 @@ set(SOURCES
 )
 
 set(COMMON_ASSETS
-	"../../../framework/juce/jucePluginData/elektronKnobBlankAtlas.png"
-	"../../../framework/juce/jucePluginData/elektronMasterKnobAtlas.png"
-	"../../../framework/juce/jucePluginData/elektronButtonBevelAtlas.png"
+	"../../../framework/juce/jucePluginData/elektronKnobCapAtlas.png"
+	"../../../framework/juce/jucePluginData/elektronAluminium.png"
+	"../../../framework/juce/jucePluginData/elektronAluminiumSheen.png"
+	"../../../framework/juce/jucePluginData/elektronKeyCapAtlas.png"
+	"../../../framework/juce/jucePluginData/elektronPlasticGrain.png"
 	"../../../framework/juce/jucePluginData/elektronLedLens.png"
 	"../../../framework/juce/jucePluginData/elektronLedLensSoft.png"
 	"../../../framework/juce/jucePluginData/elektronPlayTriangle.png"
