@@ -25,6 +25,7 @@ set(SOURCES
 	mdrealtimemidiqueue.h
 	mdpanel.cpp mdpanel.h
 	mdplusdrive.cpp mdplusdrive.h
+	mdrambridge.cpp mdrambridge.h
 	mdrampacking.h
 	mdsim.cpp mdsim.h
 	mdrom.cpp mdrom.h
