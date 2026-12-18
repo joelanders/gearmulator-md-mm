@@ -149,6 +149,12 @@ Also confirmed unsupported: `text-overflow: ellipsis` (raises the same modal).
 Fine: `white-space: nowrap`, `overflow: hidden`, `pointer-events: none`,
 `opacity`, `border-radius`, `decorator: linear-gradient(180deg, a, b)`.
 
+**Machinedrum / Monomachine LCD colours** come from the skin's `#lcdArea`
+element (class `.mdLcd` / `.mmLcd`): `image-color` is the backlight (unlit
+pixels) and `color` the lit pixels. Only values the skin sets on that element
+count, never an inherited text colour; without them the stock MD orange and MM
+green are used. Example: `.mdLcd { image-color: #f7a1e5; color: #25081e; }`.
+
 ## 6. The parameter model
 
 **A part is one multitimbral slot.** It is not a slot for anything else. If a
