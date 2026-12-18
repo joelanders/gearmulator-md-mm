@@ -1,19 +1,6 @@
 /* Debranded MD panel skin. */
 
-/* Chassis, branding, and printed panel guides. */
-
-body
-{
-	background-color: #d0d1cc;
-	color: #30312d;
-	font-family: Roboto;
-}
-
-.mdChassis
-{
-	background-color: #d0d1cc;
-	border: 2dp #676863;
-}
+/* Branding and printed panel guides. The faceplate paint is shared. */
 
 .mdPortLabel
 {
@@ -161,18 +148,6 @@ body
 	color: #ece5d8;
 }
 
-.panelAffordance, .mdAffordance
-{
-	cursor: pointer;
-	pointer-events: auto;
-}
-
-.panelAffordance:hover, .panelAffordance.active, .panelAffordance.keyboardHeld,
-.mdAffordance:hover, .mdAffordance.active
-{
-	background-color: #d75c3e22;
-}
-
 /* The hardware right-aligns the ENTER/YES and EXIT/NO pairs toward their keys. */
 .mdYesNoLabel
 {
@@ -310,20 +285,7 @@ body
 	border: 3dp #67463c;
 }
 
-/* Buttons, navigation, and transport. */
-
-.mdFunctionButton, .mdYesNo, .mdStop
-{
-	background-color: #dfded6;
-	border-color: #686963;
-	color: #292a25;
-}
-
-.mdRecord
-{
-	background-color: #c94d3a;
-	border-color: #782d24;
-}
+/* Navigation and transport glyphs. */
 
 .mdIconUp, .mdIconDown, .mdIconLeft, .mdIconRight
 {
@@ -374,50 +336,13 @@ body
 	background-color: #3a3b36;
 }
 
-/* Trig keys and panel LEDs. */
-
-.mdTrig
-{
-	background-color: #292c29;
-	border: 1dp #101210;
-	border-radius: 2dp;
-}
-
-.mdTrig:hover
-{
-	background-color: #444740;
-}
-
-.elektronPanel .mdTrig:active, .elektronPanel .mdTrig:checked, .elektronPanel .mdTrig.keyboardHeld
-{
-	background-color: #d77c43;
-}
-
-.mdDrumLed, .mdStepLed, .mdModeDot, .mdModeLed, .mdSequencerLed,
-.mdTempoLed, .mdBankIndicator, .mdScaleDot
-{
-	image-color: #713c31;
-}
-
-.mdDrumLed
-{
-	image-color: #743328;
-}
-
-.mdDrumLed.lit
-{
-	image-color: #f05a3d;
-}
-
-.mdStepLed.lit, .mdModeLed.lit, .mdSequencerLed.lit,
-.mdModeDot.lit, .mdBankIndicator.lit, .mdTempoLed.lit, .mdScaleDot.lit
-{
-	image-color: #ee613f;
-}
+/* Panel LEDs. The unlit and lit red, like the key caps, are shared, in
+   elektron_panel.rcss. The mode, bank and scale dots have amber lenses that
+   read olive when dark. */
 
 .mdModeDot, .mdBankIndicator, .mdScaleDot
 {
-	image-color: #756e5b;
+	image-color: #746d5a;
 }
 
 .mdBankIndicatorTop

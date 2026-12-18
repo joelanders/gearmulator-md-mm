@@ -10,7 +10,7 @@
 		<link type="text/rcss" href="elektron_materials.rcss"/>
 	</head>
 	<body id="Root" class="elektronPanel elektronPanel--md" style="left: 0dp; top: 0dp; width: 1100dp; height: 570dp;">
-		<div class="jucePos elektronAluminumPanel mdChassis" style="left: 0dp; top: 0dp; width: 1100dp; height: 570dp;"/>
+		<div class="jucePos elektronAluminumPanel elektronChassis mdChassis" style="left: 0dp; top: 0dp; width: 1100dp; height: 570dp;"/>
 
 		<!-- Rear-connector legends printed along the hardware's upper faceplate. -->
 
@@ -304,7 +304,7 @@
 		<div class="jucePos mdTransportIcon mdStopIcon" style="left: 845dp; top: 358dp; width: 8dp; height: 8dp;"/>
 		<div id="ledRecord" class="jucePos elektronLed mdTempoLed" style="left: 688dp; top: 387dp;"/>
 		<div class="jucePos elektronCaptionedKey" style="left: 704dp; top: 377dp;">
-			<button id="btRec" class="juceButton elektronButton elektronKey mdRecord" isToggle="0"/>
+			<button id="btRec" class="juceButton elektronButton elektronKey elektronKey--record mdRecord" isToggle="0"/>
 			<div id="altCopy" class="juceLabel elektronButtonCaption elektronSecondary mdAffordance" title="FUNCTION + RECORD: Copy">COPY</div>
 		</div>
 		<div class="jucePos elektronCaptionedKey" style="left: 765dp; top: 377dp;">

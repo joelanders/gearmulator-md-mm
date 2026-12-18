@@ -1,19 +1,6 @@
 /* Debranded MM panel skin. */
 
-/* Chassis, rails, and printed panel guides. */
-
-body
-{
-	background-color: #d4d5d0;
-	color: #292a26;
-	font-family: Roboto;
-}
-
-.mmChassis
-{
-	background-color: #d4d5d0;
-	border: 2dp #74756f;
-}
+/* Rails and printed panel guides. The faceplate paint is shared. */
 
 .mmLowerBracket, .mmTrigBracket, .mmTrigBracketDot
 {
@@ -27,7 +14,7 @@ body
 
 .mmPortLabel
 {
-	color: #7c4035;
+	color: #7c3f35;
 	font-size: 8dp;
 	letter-spacing: 1dp;
 	overflow: hidden;
@@ -146,18 +133,6 @@ body
 	text-align: left;
 }
 
-.panelAffordance, .mmAffordance
-{
-	cursor: pointer;
-	pointer-events: auto;
-}
-
-.panelAffordance:hover, .panelAffordance.active, .panelAffordance.keyboardHeld,
-.mmAffordance:hover, .mmAffordance.active
-{
-	background-color: #bd583c22;
-}
-
 .mmDarkLabel, .mmDataHeading, .mmEncoderLabel
 {
 	color: #c8cac2;
@@ -219,32 +194,12 @@ body
 	white-space: nowrap;
 }
 
-/* Buttons, navigation, transport, and SysEx controls. */
-
-.mmTempoButton, .mmSetupButton, .mmBankGroup, .mmBankButton,
-.mmTransport, .mmTrigSelect, .mmScaleButton
-{
-	background-color: #303430;
-	border-color: #111310;
-}
-
-.mmFunctionButton, .mmTrackButton, .mmYesNo
-{
-	background-color: #deded6;
-	border-color: #676862;
-	color: #292a25;
-}
+/* Navigation, transport, and SysEx controls. Key caps and their states are
+   shared, in elektron_panel.rcss. */
 
 .mmDataArrow
 {
-	background-color: #e1e1da;
-	border-color: #898a84;
 	font-size: 9dp;
-}
-
-.mmDataArrow:hover
-{
-	background-color: #f0f0ea;
 }
 
 .mmIconUp, .mmIconDown, .mmIconLeft, .mmIconRight
@@ -285,7 +240,7 @@ body
 
 .mmRecordIcon
 {
-	image-color: #c94f3a;
+	image-color: #c94d3a;
 }
 
 .mmStopIcon
@@ -293,26 +248,8 @@ body
 	background-color: #3a3b36;
 }
 
-.mmRecordButton
-{
-	background-color: #cf4f39;
-	border-color: #772d22;
-}
-
-.mmStopButton
-{
-	background-color: #e0dfd5;
-	border-color: #6c6d66;
-	color: #282923;
-}
-
-/* Panel LEDs and trig keys. */
-
-.mmTempoLed, .mmModeDot, .mmPageLed, .mmTrackLed,
-.mmStepLed, .mmScaleDot, .mmStatusLed
-{
-	image-color: #713c31;
-}
+/* Panel LEDs and trig keys. The unlit and lit red, like the key caps, are
+   shared, in elektron_panel.rcss. */
 
 .mmPageLed, .mmTrackLed
 {
@@ -338,11 +275,6 @@ body
 	image-color: #9fc568;
 }
 
-.mmTrackLed.red
-{
-	image-color: #e65d42;
-}
-
 .mmTrackLed.yellow
 {
 	image-color: #e4c45c;
@@ -353,20 +285,9 @@ body
 	image-color: #9fc568;
 }
 
-.mmStepLed.red
-{
-	image-color: #e65d42;
-}
-
 .mmStepLed.yellow
 {
 	image-color: #e4c45c;
-}
-
-.mmStatusLed.lit, .mmTempoLed.lit, .mmPageLed.lit,
-.mmModeDot.lit, .mmScaleDot.lit, .mmBankIndicator.lit, .mmRecordIcon.lit
-{
-	image-color: #e45b3c;
 }
 
 .mmDarkPageDot
@@ -375,9 +296,10 @@ body
 	image-color: #8b8d86;
 }
 
+/* Amber lenses, olive when dark, as on the MD. */
 .mmModeDot, .mmScaleDot
 {
-	image-color: #726b58;
+	image-color: #746d5a;
 }
 
 .mmBankLetterRule
@@ -391,7 +313,8 @@ body
 	image-color: #ffffff;
 }
 
-.mmBankIndicator.lit
+/* The bank LED is drawn in its own colours; the shared lit red must not tint it. */
+.elektronPanel .elektronLed.mmBankIndicator.lit
 {
 	decorator: image(mmBankLedLit.png contain center);
 	image-color: #ffffff;
@@ -399,20 +322,7 @@ body
 
 .mmTrig
 {
-	background-color: #27312f;
-	border: 1dp #101714;
-	border-radius: 2dp;
 	color: #d9dad3;
-}
-
-.mmTrig:hover
-{
-	background-color: #3c4945;
-}
-
-.elektronPanel .mmTrig:active, .elektronPanel .mmTrig:checked, .elektronPanel .mmTrig.keyboardHeld
-{
-	background-color: #c96a40;
 }
 
 .mmTrigNumber
