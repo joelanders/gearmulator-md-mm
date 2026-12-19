@@ -1,6 +1,7 @@
 #include "mdnrv2b.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 
@@ -138,12 +139,22 @@ namespace md::nrv2b
 			{
 			}
 
+			// The longest match from _b with the bytes at _a, at most _limit long. For one offset, the longest match
+			// ends in the same place from every start inside it, so a long run or repeat is scanned once instead of
+			// once per position, which made a parse quadratic in its length. The result is the same.
 			uint32_t matchLength(const size_t _a, const size_t _b, const size_t _limit) const
 			{
-				size_t n = 0;
-				while(n < _limit && m_data[_a + n] == m_data[_b + n])
-					++n;
-				return static_cast<uint32_t>(n);
+				const size_t offset = _b - _a;
+				auto& known = m_matchEnds[offset % m_matchEnds.size()];
+				if(known.offset != offset || _b < known.start || _b > known.end)
+				{
+					size_t n = 0;
+					const size_t max = m_data.size() - _b;
+					while(n < max && m_data[_a + n] == m_data[_b + n])
+						++n;
+					known = {offset, _b, _b + n};
+				}
+				return static_cast<uint32_t>(std::min(known.end - _b, _limit));
 			}
 
 			// Improving matches at _pos (longer as they get further), then inserts _pos.
@@ -207,10 +218,21 @@ namespace md::nrv2b
 			std::vector<int64_t> m_head;
 			std::vector<int64_t> m_prev;
 			std::vector<int64_t> m_last2;
+
+			// Where the longest match of an offset ends, found from a start at or before it. Offset 0 is never asked.
+			struct MatchEnd
+			{
+				size_t offset = 0;
+				size_t start = 0;
+				size_t end = 0;
+			};
+			mutable std::array<MatchEnd, 256> m_matchEnds{};
 		};
 
 		// MSVC does not let a local struct's member initializer use a constant of the function.
 		constexpr uint64_t g_unreached = std::numeric_limits<uint64_t>::max();
+		// The optimal parse tries every match length up to this, and only the longest beyond it.
+		constexpr uint32_t g_fullScan = 512;
 
 		std::vector<Token> parseOptimal(const std::vector<uint8_t>& _plain)
 		{
@@ -228,7 +250,16 @@ namespace md::nrv2b
 
 			MatchFinder finder(_plain, 4096, 2048);
 			std::vector<MatchFinder::Match> matches;
-			constexpr uint32_t g_fullScan = 512;
+
+			// Every length up to g_fullScan, then only the longest, in that order. Stepping through the lengths
+			// between them would cost as much as a long match is long.
+			const auto forLengths = [](const uint32_t _lo, const uint32_t _hi, const auto& _f)
+			{
+				for(uint32_t l = _lo; l <= std::min(_hi, g_fullScan); ++l)
+					_f(l);
+				if(_hi > g_fullScan && _hi >= _lo)
+					_f(_hi);
+			};
 
 			auto relax = [&](const size_t _from, const uint32_t _len, const uint32_t _off, const uint64_t _cost)
 			{
@@ -255,25 +286,18 @@ namespace md::nrv2b
 				if(cur.last <= i)
 				{
 					const auto len = finder.matchLength(i - cur.last, i, remain);
-					const auto lo = minLength(cur.last);
-					const uint32_t hi = len;
-					for(uint32_t l = lo; l <= hi; ++l)
+					forLengths(minLength(cur.last), len, [&](const uint32_t _l)
 					{
-						if(l > g_fullScan && l != hi)
-							continue;
-						relax(i, l, cur.last, cur.cost + matchBits(cur.last, l, cur.last));
-					}
+						relax(i, _l, cur.last, cur.cost + matchBits(cur.last, _l, cur.last));
+					});
 				}
 				uint32_t prevLen = 1;
 				for(const auto& m : matches)
 				{
-					const uint32_t lo = std::max(prevLen + 1, minLength(m.offset));
-					for(uint32_t l = lo; l <= m.length; ++l)
+					forLengths(std::max(prevLen + 1, minLength(m.offset)), m.length, [&](const uint32_t _l)
 					{
-						if(l > g_fullScan && l != m.length)
-							continue;
-						relax(i, l, m.offset, cur.cost + matchBits(m.offset, l, cur.last));
-					}
+						relax(i, _l, m.offset, cur.cost + matchBits(m.offset, _l, cur.last));
+					});
 					prevLen = m.length;
 				}
 			}

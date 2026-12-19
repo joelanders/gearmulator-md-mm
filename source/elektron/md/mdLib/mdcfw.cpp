@@ -18,8 +18,17 @@ namespace md::cfw
 	{
 		// A recipe's largest single block is the 68k OS (about 430 KB); nothing near these limits is valid.
 		constexpr size_t g_maxPlainSize = 8u << 20;
+		// All compressed blocks of a recipe together; her largest recipe has 1 MB. Compressing takes about 10 s per MB
+		// of data built to be slow, so this bounds how long a malformed recipe keeps the job thread busy.
+		constexpr size_t g_maxPlainTotal = 4u << 20;
 		constexpr size_t g_maxImageSize = g_osImageRomEnd - g_osImageRomOffset;
 		constexpr int g_maxJsonDepth = 32;
+
+		// True if _add more bytes keep _have within _limit. Recipe numbers go up to 2^64 - 1, so no sum may wrap.
+		bool fitsWithin(const size_t _have, const uint64_t _add, const size_t _limit)
+		{
+			return _have <= _limit && _add <= _limit - _have;
+		}
 
 		// ------------------------------------------------------------------------------------------------
 		// JSON, only as much as a recipe needs. Numbers are kept when they are non-negative integers.
@@ -510,7 +519,8 @@ namespace md::cfw
 					const auto* id = getString(s, "id");
 					const auto* sha = getString(s, "plain_sha256");
 					uint64_t offset = 0;
-					if(!id || !sha || !getUnsigned(offset, s, "flash_offset") || offset + 8 >= _src.flash.size())
+					if(!id || !sha || !getUnsigned(offset, s, "flash_offset")
+						|| _src.flash.size() <= 8 || offset >= _src.flash.size() - 8)
 					{
 						_error = "The recipe's source streams are malformed.";
 						return false;
@@ -540,7 +550,7 @@ namespace md::cfw
 			{
 				const auto* b64 = getString(_op, "base64");
 				std::vector<uint8_t> bytes;
-				if(!b64 || !base64Decode(bytes, *b64) || _out.size() + bytes.size() > g_maxPlainSize)
+				if(!b64 || !base64Decode(bytes, *b64) || !fitsWithin(_out.size(), bytes.size(), g_maxPlainSize))
 				{
 					_error = "A recipe operation holds malformed data.";
 					return false;
@@ -549,7 +559,7 @@ namespace md::cfw
 				return true;
 			}
 			uint64_t length = 0;
-			if(!getUnsigned(length, _op, "length") || _out.size() + length > g_maxPlainSize)
+			if(!getUnsigned(length, _op, "length") || !fitsWithin(_out.size(), length, g_maxPlainSize))
 			{
 				_error = "A recipe operation has an invalid length.";
 				return false;
@@ -594,7 +604,9 @@ namespace md::cfw
 			return true;
 		}
 
-		bool buildPlain(std::vector<uint8_t>& _out, const Json& _segment, const Sources& _src, std::string& _error)
+		// _total counts the plain bytes of all compressed blocks so far, which bounds the work of compressing them.
+		bool buildPlain(std::vector<uint8_t>& _out, size_t& _total, const Json& _segment, const Sources& _src,
+			std::string& _error)
 		{
 			const auto* ops = _segment.get("plain");
 			if(!ops || ops->type != Json::Type::Array)
@@ -608,6 +620,12 @@ namespace md::cfw
 				if(!appendOp(_out, op, _src, _error))
 					return false;
 			}
+			if(!fitsWithin(_total, _out.size(), g_maxPlainTotal))
+			{
+				_error = "The recipe's compressed blocks hold more than a firmware can.";
+				return false;
+			}
+			_total += _out.size();
 			return true;
 		}
 
@@ -984,6 +1002,7 @@ namespace md::cfw
 			std::string& _error)
 		{
 			std::vector<uint8_t> plain;
+			size_t plainTotal = 0;
 			std::vector<uint8_t> decisions;
 			for(const auto& segment : _segments.array)
 			{
@@ -1001,7 +1020,8 @@ namespace md::cfw
 						_error = "A compressed recipe segment holds malformed data.";
 						return false;
 					}
-					if(!buildPlain(plain, segment, _src, _error) || !encodeLzmaPackets(_image, plain, decisions, _error))
+					if(!buildPlain(plain, plainTotal, segment, _src, _error)
+						|| !encodeLzmaPackets(_image, plain, decisions, _error))
 						return false;
 				}
 				if(_image.size() > g_maxImageSize)
@@ -1022,6 +1042,7 @@ namespace md::cfw
 			std::vector<std::vector<uint8_t>> fixed(n);	// the bytes of every segment that is not compressed
 			std::vector<std::optional<uint64_t>> anchor(n);	// where her layout puts a segment
 
+			size_t fixedTotal = 0;
 			for(size_t i = 0; i < n; ++i)
 			{
 				const auto* kind = getString(segs[i], "kind");
@@ -1032,6 +1053,13 @@ namespace md::cfw
 				}
 				if(!appendOp(fixed[i], segs[i], _src, _error))
 					return false;
+				// All of them go into the image, so together they fit it.
+				if(!fitsWithin(fixedTotal, fixed[i].size(), g_maxImageSize))
+				{
+					_error = "The patched firmware would not fit in the machine's flash.";
+					return false;
+				}
+				fixedTotal += fixed[i].size();
 				// Uncompressed copies of the official image keep their offsets.
 				uint64_t offset = 0;
 				if(kind && *kind == "copy_flash" && getUnsigned(offset, segs[i], "offset"))
@@ -1104,6 +1132,7 @@ namespace md::cfw
 			};
 			std::vector<Header> headers;
 			std::vector<uint8_t> plain;
+			size_t plainTotal = 0;
 			// The OS finds each block from the one before: the next header follows this one's data after the
 			// size in its header. A block with an official header keeps the official size, and the zero run
 			// after it pads her block to that size. Ours has another length, so the slot end is what counts.
@@ -1147,7 +1176,7 @@ namespace md::cfw
 					continue;
 				}
 
-				if(!buildPlain(plain, segs[i], _src, _error))
+				if(!buildPlain(plain, plainTotal, segs[i], _src, _error))
 					return false;
 				const auto compressed = nrv2b::encode(plain);
 				const auto check = nrv2b::decode(compressed, 0, plain.size() + 1);
@@ -1169,7 +1198,8 @@ namespace md::cfw
 					// many bytes. Her layout gives the new block exactly that space.
 					const auto* header = segs[i].get("header");
 					uint64_t offset = 0;
-					if(!getUnsigned(offset, *header, "offset") || offset + 8 > _src.flash.size())
+					if(!getUnsigned(offset, *header, "offset")
+						|| _src.flash.size() < 8 || offset > _src.flash.size() - 8)
 					{
 						_error = "A recipe block header points outside the official firmware.";
 						return false;

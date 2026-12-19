@@ -638,6 +638,11 @@ namespace
 			"a copy outside the official image is refused");
 		fail(stock.rom, replaceOnce(recipe, "\"kind\": \"zero\", \"length\": 6", "\"kind\": \"zero\", \"length\": 99999999999"),
 			"a huge zero run is refused");
+		// Lengths and offsets near 2^64 must not wrap a bounds check
+		fail(stock.rom, replaceOnce(recipe, "\"kind\": \"zero\", \"length\": 6",
+			"\"kind\": \"zero\", \"length\": 18446744073709551600"), "a zero run whose length wraps is refused");
+		fail(stock.rom, replaceOnce(recipe, "\"flash_offset\": " + std::to_string(stock.streamOffset),
+			"\"flash_offset\": 18446744073709551612"), "a source stream offset that wraps is refused");
 	}
 
 	void testSchema1()
@@ -717,6 +722,42 @@ namespace
 			"  {\"kind\": \"copy_flash\", \"offset\": " + std::to_string(stock.streamOffset) + ", \"length\": 8}\n"
 			"]}\n";
 		check(!md::cfw::applyRecipe(unused, stock.rom, tooBig, error) && unused.empty(), "schema 1 block that does not fit is refused");
+		std::printf("       (%s)\n", error.c_str());
+
+		// A header offset near 2^64 must not wrap its bounds check
+		const std::string wrapped = "{\"device\": \"machinedrum\", \"schema_version\": 1,\n" + sourceJson(stock) + ",\n"
+			"\"flash\": [\n"
+			"  {\"kind\": \"packed\", \"algorithm\": \"dp\", \"header\": {\"kind\": \"stock_flash\", \"offset\": 18446744073709551612},"
+			" \"plain\": [{\"kind\": \"owned\", \"base64\": \"" + base64(g_patch) + "\"}]}\n"
+			"]}\n";
+		check(!md::cfw::applyRecipe(unused, stock.rom, wrapped, error) && unused.empty(),
+			"schema 1 header offset that wraps is refused");
+		std::printf("       (%s)\n", error.c_str());
+
+		// All compressed blocks together are bounded, so a recipe cannot keep the build busy for long. Each of these
+		// is small enough and compresses to almost nothing, but together they hold more than a firmware can.
+		const std::string tooMuch = "{\"device\": \"machinedrum\", \"schema_version\": 1,\n" + sourceJson(stock) + ",\n"
+			"\"flash\": [\n"
+			"  {\"kind\": \"packed\", \"algorithm\": \"dp\", \"header\": {\"kind\": \"zero\"}, \"plain\": ["
+			"{\"kind\": \"owned\", \"base64\": \"" + base64(g_patch) + "\"}]},\n"
+			"  {\"kind\": \"packed\", \"algorithm\": \"dp\", \"header\": {\"kind\": \"zero\"}, \"plain\": ["
+			"{\"kind\": \"zero\", \"length\": " + std::to_string(4u << 20) + "}]}\n"
+			"]}\n";
+		check(!md::cfw::applyRecipe(unused, stock.rom, tooMuch, error) && unused.empty(),
+			"schema 1 compressed blocks larger than a firmware together are refused");
+		std::printf("       (%s)\n", error.c_str());
+
+		// The same for the bytes that are not compressed
+		std::string manyZeros;
+		for(int i = 0; i < 4; ++i)
+			manyZeros += ",\n  {\"kind\": \"zero\", \"length\": " + std::to_string(8u << 20) + "}";
+		const std::string tooLong = "{\"device\": \"machinedrum\", \"schema_version\": 1,\n" + sourceJson(stock) + ",\n"
+			"\"flash\": [\n"
+			"  {\"kind\": \"packed\", \"algorithm\": \"dp\", \"header\": {\"kind\": \"zero\"}, \"plain\": ["
+			"{\"kind\": \"owned\", \"base64\": \"" + base64(g_patch) + "\"}]}" + manyZeros + "\n"
+			"]}\n";
+		check(!md::cfw::applyRecipe(unused, stock.rom, tooLong, error) && unused.empty(),
+			"schema 1 uncompressed segments larger than a firmware together are refused");
 		std::printf("       (%s)\n", error.c_str());
 	}
 
