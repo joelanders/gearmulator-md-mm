@@ -34,11 +34,9 @@ namespace mdJucePlugin
 		static constexpr float g_sliderGap = 3.0f;	// between a page's sliders
 		static constexpr float g_pageRow = g_sliderHeight + g_sliderGap;
 		static constexpr float g_sliderInset = 8.0f;	// a lane's slider, and the row's buttons, from the steps' end
-		// The pages' column, on the right: four sliders across, and room for the scroll bar.
-		static constexpr float g_columnWidth = 4 * g_sliderWidth + 3 * g_sliderGap + 21.0f;
 		static constexpr float g_ruler = 30.0f;
 		static constexpr float g_gutter = 96.0f;
-		static constexpr float g_pageToggle = 9.0f;	// a page's toggle at a track's row's end, square
+		static constexpr float g_pageToggle = 9.0f;	// a page's toggle, by a track's row in the sliders' column
 		static constexpr float g_bottom = 8.0f;
 		static constexpr float g_rowMax = 23.0f;
 		static constexpr float g_rowMin = 18.0f;	// rows shrink to this before the board scrolls
@@ -82,13 +80,14 @@ namespace mdJucePlugin
 			Slider,		// a slider: at a lane's end, or in a page
 			Mute,		// a track's mute button, at its row's end
 			Solo,		// its solo button
-			Page,		// one of its page toggles, beside solo: shows or hides the group's page
+			Page,		// one of its page toggles, in the sliders' column: shows or hides the group's page
 			Note,		// a step in the notes lane, at a note (param), with or without the trig's note there
 			MenuOutside,	// anywhere outside the open menu: closes it
 			MenuInside,		// in the menu, on nothing in particular
 			MenuToggle		// in the menu: a parameter's row, its lane
 		};
 
+		// The ruler's row stands for every track: Fold, Choice and Page there have track -1.
 		struct Hit
 		{
 			HitKind kind = HitKind::None;
@@ -273,19 +272,23 @@ namespace mdJucePlugin
 		const TrackView& trackView(int _track) const;
 		void setTrackView(int _track, TrackView _view);
 		TrackView defaults(int _track) const;
-		// Opens or closes the track and those selected with it; _all, every track.
+		// Opens or closes the track and those selected with it; _all, every track. Track -1 opens every track unless
+		// all are open, and then closes them.
 		void toggleTrack(int _track, bool _all);
+		bool allOpen() const;
 		std::string saveTracks() const;
 		void loadTracks(const std::string& _text);
 		uint32_t tracksRevision() const { return m_tracksRevision; }	// changes whenever what a track shows does
 
-		// Pages: each group's toggle at the end of a track's row shows or hides its page, on the track and those
-		// selected with it. A page shown on a closed track opens it, with that page alone.
-		bool showsPage(int _track, int _group) const;	// open, with the page
+		// Pages: each group's toggle, in the sliders' column by a track's row, shows or hides its page on the track and
+		// those selected with it; track -1's, in the ruler's row, on every track. A page shown on a closed track opens
+		// it, with that page alone.
+		bool showsPage(int _track, int _group) const;	// open, with the page; -1: every track with the group
+		bool showsPageSomewhere(int _group) const;
 		void togglePage(int _track, int _group);
 		static std::string pageLetter(const std::string& _groupName);	// S for Synth, 1 for LFO 1
 
-		// The menu that chooses the lanes a track and those selected with it show.
+		// The menu that chooses the lanes a track and those selected with it show; for track -1, every track.
 		void openMenu(int _track, float _bottom, bool _right);
 		void closeMenu() { m_menu.reset(); }
 		bool menuOpen() const { return m_menu.has_value(); }
@@ -295,7 +298,7 @@ namespace mdJucePlugin
 		std::string menuTitle() const;
 		Rect menuRect() const;
 		std::vector<MenuColumn> menuColumns() const;
-		bool menuShows(int _param) const;	// the menu's track shows the parameter as a lane
+		bool menuShows(int _param) const;	// every menu track with the parameter shows it as a lane
 		bool menuLit(int _track) const;	// the menu chooses for this track
 		// The menu's toggles, on the menu's tracks: a parameter's lane.
 		void chooseParam(int _param);
@@ -313,9 +316,11 @@ namespace mdJucePlugin
 		std::vector<Trig> sliderUnlocks(int _track, int _param) const;
 
 		// Geometry.
-		float timelineWidth() const { return m_width - g_columnWidth; }
-		// Right of the steps: a track's sliders icon, mute, solo and page toggles; each lane's slider.
-		float rightWidth() const;
+		// The sliders' column, on the right: the page toggles, the pages four sliders across, and the scroll bar.
+		float columnWidth() const;
+		float timelineWidth() const { return m_width - columnWidth(); }
+		// Right of the steps: a track's mute, solo and sliders icon; each lane's slider.
+		float rightWidth() const { return g_sliderInset + g_sliderWidth + 8.0f; }
 		float stepsWidth() const { return timelineWidth() - g_gutter - rightWidth(); }
 		float stepWidth() const;
 		float stepX(int _step) const;
@@ -341,7 +346,8 @@ namespace mdJucePlugin
 		Rect muteRect(int _track) const;
 		Rect soloRect(int _track) const;
 		int pageColumns() const;	// the toggles' columns, in two rows
-		Rect pageToggleRect(int _track, int _group) const;
+		float pageGridWidth() const;
+		Rect pageToggleRect(int _track, int _group) const;	// -1: in the ruler's row
 		// The notes lane: the notes from noteLow() at its bottom to noteHigh() at its top, one g_semitone each.
 		float notesTop(int _track) const { return rowTop(_track) + m_rowHeight; }
 		float notesHeight(int _track) const;	// zero while closed, and on the MD
@@ -359,7 +365,7 @@ namespace mdJucePlugin
 		Rect scrollThumb() const;
 		Rect playButton() const;
 		Rect panelButton() const;
-		float choiceX() const { return sliderX() + 8.0f; }	// the sliders icon's centre
+		float choiceX() const { return sliderX() + g_sliderWidth - 8.0f; }	// the sliders icon's centre, after solo
 		Hit hitTest(float _x, float _y) const;
 
 		// Edits for the bridge.

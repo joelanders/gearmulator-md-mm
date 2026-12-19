@@ -707,6 +707,30 @@ namespace
 			board.settle(2);
 		}
 
+		// The ruler's row, for every track: a page toggle there shows its page on all, and again hides it; its arrow
+		// opens every track, and again closes them.
+		const auto rulerY = SequencerModel::g_topBar + SequencerModel::g_ruler / 2;
+		board.click(board.centre(model.pageToggleRect(-1, 1)));
+		board.settle(2);
+		require(model.showsPage(-1, 1) && model.allOpen(), "the ruler's page toggle did not show the page on every track");
+		snapshot("_all");
+		board.click(board.centre(model.pageToggleRect(-1, 1)));
+		board.settle(2);
+		require(!model.showsPageSomewhere(1), "the ruler's page toggle did not hide the page again");
+		if(model.allOpen())
+		{
+			board.click(board.point(8.0f, rulerY));
+			board.settle(2);
+		}
+		board.click(board.point(8.0f, rulerY));
+		board.settle(2);
+		require(model.allOpen(), "the ruler's arrow did not open every track");
+		board.click(board.point(8.0f, rulerY));
+		board.settle(2);
+		require(!model.trackView(0).open && !model.trackView(model.tracks() - 1).open,
+			"the ruler's arrow did not close every track");
+		std::cout << "  the ruler's toggles and arrow act on every track\n";
+
 		// The play button plays and stops; the playhead follows.
 		require(model.playStep() < 0, "playhead shown while stopped");
 		board.down(board.centre(model.playButton()));

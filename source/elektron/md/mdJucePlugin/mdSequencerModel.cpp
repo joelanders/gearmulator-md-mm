@@ -571,13 +571,21 @@ namespace mdJucePlugin
 		return v;
 	}
 
+	bool SequencerModel::allOpen() const
+	{
+		return std::all_of(m_trackViews.begin(), m_trackViews.begin() + m_tracks, [](const TrackView& _v)
+		{
+			return _v.open;
+		});
+	}
+
 	void SequencerModel::toggleTrack(const int _track, const bool _all)
 	{
-		if(_track < 0 || _track >= m_tracks)
+		if(_track < -1 || _track >= m_tracks)
 			return;
-		const auto open = !trackView(_track).open;
+		const auto open = _track < 0 ? !allOpen() : !trackView(_track).open;
 		std::vector<int> tracks;
-		if(_all)
+		if(_all || _track < 0)
 			for(int t = 0; t < m_tracks; ++t)
 				tracks.push_back(t);
 		else
@@ -657,14 +665,21 @@ namespace mdJucePlugin
 
 	void SequencerModel::openMenu(const int _track, const float _bottom, const bool _right)
 	{
-		if(_track < 0 || _track >= m_tracks)
+		if(_track < -1 || _track >= m_tracks)
 			return;
 		m_menu = Menu{_track, _bottom, _right};
 	}
 
 	std::vector<int> SequencerModel::menuTracks() const
 	{
-		return m_menu ? targets(m_menu->track) : std::vector<int>{};
+		if(!m_menu)
+			return {};
+		if(m_menu->track >= 0)
+			return targets(m_menu->track);
+		std::vector<int> all;
+		for(int t = 0; t < m_tracks; ++t)
+			all.push_back(t);
+		return all;
 	}
 
 	std::string SequencerModel::menuTitle() const
@@ -672,6 +687,8 @@ namespace mdJucePlugin
 		const auto ts = menuTracks();
 		if(ts.empty())
 			return {};
+		if(menuTrack() < 0)
+			return "All tracks";
 		if(ts.size() == 1)
 			return trackName(ts.front()) + ", track " + std::to_string(ts.front() + 1);
 		std::string out = "Tracks ";
@@ -750,7 +767,16 @@ namespace mdJucePlugin
 
 	bool SequencerModel::menuShows(const int _param) const
 	{
-		return contains(trackView(menuTrack()).lanes, static_cast<uint8_t>(_param));
+		auto any = false;
+		for(const auto t : menuTracks())
+		{
+			if(label(t, _param).empty())
+				continue;
+			if(!contains(trackView(t).lanes, static_cast<uint8_t>(_param)))
+				return false;
+			any = true;
+		}
+		return any;
 	}
 
 	bool SequencerModel::menuLit(const int _track) const
@@ -769,19 +795,47 @@ namespace mdJucePlugin
 
 	bool SequencerModel::showsPage(const int _track, const int _group) const
 	{
+		if(_track < 0)
+		{
+			auto any = false;
+			for(int t = 0; t < m_tracks; ++t)
+			{
+				if(slots(t, _group).empty())
+					continue;
+				if(!showsPage(t, _group))
+					return false;
+				any = true;
+			}
+			return any;
+		}
 		const auto& v = trackView(_track);
 		return v.open && contains(v.pages, static_cast<uint8_t>(_group));
 	}
 
+	bool SequencerModel::showsPageSomewhere(const int _group) const
+	{
+		for(int t = 0; t < m_tracks; ++t)
+			if(showsPage(t, _group))
+				return true;
+		return false;
+	}
+
 	void SequencerModel::togglePage(const int _track, const int _group)
 	{
-		if(_track < 0 || _track >= m_tracks || _group < 0 || _group >= static_cast<int>(groups().size()))
+		if(_track < -1 || _track >= m_tracks || _group < 0 || _group >= static_cast<int>(groups().size()))
 			return;
-		// On the track and each selected with it whose machine has sliders in the group. The page shown on a closed
-		// track opens it with that page alone, as the toggles showed none; the last thing hidden closes it.
+		// On the track and each selected with it (or every track) whose machine has sliders in the group. The page
+		// shown on a closed track opens it with that page alone, as the toggles showed none; the last thing hidden
+		// closes it.
 		const auto add = !showsPage(_track, _group);
 		const auto u = static_cast<uint8_t>(_group);
-		for(const auto t : targets(_track))
+		std::vector<int> tracks;
+		if(_track < 0)
+			for(int t = 0; t < m_tracks; ++t)
+				tracks.push_back(t);
+		else
+			tracks = targets(_track);
+		for(const auto t : tracks)
 		{
 			if(slots(t, _group).empty())
 				continue;
@@ -1112,7 +1166,7 @@ namespace mdJucePlugin
 	SequencerModel::Rect SequencerModel::muteRect(const int _track) const
 	{
 		// At the right of the lanes' sliders, the solo button's edge on theirs.
-		return {sliderX() + g_sliderWidth - 39.0f, rowTop(_track) + (m_rowHeight - 15.0f) / 2, 18.0f, 15.0f};
+		return {sliderX() + 15.0f, rowTop(_track) + (m_rowHeight - 15.0f) / 2, 18.0f, 15.0f};
 	}
 
 	SequencerModel::Rect SequencerModel::soloRect(const int _track) const
@@ -1127,22 +1181,30 @@ namespace mdJucePlugin
 		return (static_cast<int>(groups().size()) + 1) / 2;
 	}
 
-	float SequencerModel::rightWidth() const
+	float SequencerModel::pageGridWidth() const
 	{
-		const auto columns = static_cast<float>(pageColumns());
-		return g_sliderInset + g_sliderWidth + 5.0f + columns * (g_pageToggle + 1.0f) - 1.0f + 6.0f;
+		return static_cast<float>(pageColumns()) * (g_pageToggle + 1.0f) - 1.0f;
+	}
+
+	float SequencerModel::columnWidth() const
+	{
+		// The toggles, then a page's panel, then room for the scroll bar.
+		return 6.0f + pageGridWidth() + 6.0f + g_slidersPerRow * (g_sliderWidth + g_sliderGap) - g_sliderGap + 6.0f + 9.0f;
 	}
 
 	SequencerModel::Rect SequencerModel::pageToggleRect(const int _track, const int _group) const
 	{
-		// Two rows beside solo, the groups in order across: on the MD Synth and Effects over Routing.
-		if(_group < 0 || _group >= static_cast<int>(groups().size()))
+		// At the column's left, two rows by the track's row, the groups in order across: on the MD Synth and Effects
+		// over Routing. Track -1's are in the ruler's row.
+		if(_group < 0 || _group >= static_cast<int>(groups().size()) || _track < -1 || _track >= m_tracks)
 			return {};
-		const auto size = std::min(g_pageToggle, (m_rowHeight - 3.0f) / 2);
+		const auto rowTopY = _track < 0 ? g_topBar : rowTop(_track);
+		const auto row = _track < 0 ? g_ruler : m_rowHeight;
+		const auto size = std::min(g_pageToggle, (row - 3.0f) / 2);
 		const auto c = static_cast<float>(_group % pageColumns());
 		const auto k = static_cast<float>(_group / pageColumns());
-		const auto top = rowTop(_track) + (m_rowHeight - 2 * size - 1.0f) / 2;
-		return {soloRect(_track).right() + 5.0f + c * (g_pageToggle + 1.0f), top + k * (size + 1.0f), g_pageToggle, size};
+		const auto top = rowTopY + (row - 2 * size - 1.0f) / 2;
+		return {timelineWidth() + 6.0f + c * (g_pageToggle + 1.0f), top + k * (size + 1.0f), g_pageToggle, size};
 	}
 
 	float SequencerModel::laneValueY(const float _laneTop, const int _value) const
@@ -1194,7 +1256,7 @@ namespace mdJucePlugin
 			int rows = 0;
 			for(const auto p : ps)
 				rows = std::max(rows, (p - first) / g_slidersPerRow + 1);
-			page.panel = {timelineWidth() + 6.0f, y, g_slidersPerRow * (g_sliderWidth + g_sliderGap) - g_sliderGap + 6.0f,
+			page.panel = {timelineWidth() + 6.0f + pageGridWidth() + 6.0f, y, g_slidersPerRow * (g_sliderWidth + g_sliderGap) - g_sliderGap + 6.0f,
 				g_pageRow * static_cast<float>(rows) + g_sliderGap};
 			for(const auto p : ps)
 			{
@@ -1308,8 +1370,34 @@ namespace mdJucePlugin
 				hit.kind = HitKind::PanelButton;
 			return hit;
 		}
-		if(_y < rowsTop() || _y >= m_height || !hasView())
+		if(_y >= m_height || !hasView())
 			return hit;
+
+		// The ruler's row, for every track: the arrow opens or closes them all, the sliders icon chooses lanes for
+		// all, and the page toggles show pages on all.
+		if(_y < rowsTop())
+		{
+			if(_x < 28.0f)
+				hit.kind = HitKind::Fold;
+			else if(_x >= soloRect(0).right() + 1.0f && _x < timelineWidth())
+			{
+				hit.kind = HitKind::Choice;
+				hit.bottom = rowsTop();
+			}
+			for(int g = 0; g < static_cast<int>(groups().size()) && hit.kind == HitKind::None; ++g)
+			{
+				if(!pageToggleRect(-1, g).contains(_x, _y))
+					continue;
+				for(int t = 0; t < m_tracks && hit.kind == HitKind::None; ++t)
+				{
+					if(slots(t, g).empty())
+						continue;
+					hit.kind = HitKind::Page;
+					hit.group = g;
+				}
+			}
+			return hit;
+		}
 
 		// The pages' column.
 		if(_x >= timelineWidth())
@@ -1318,6 +1406,15 @@ namespace mdJucePlugin
 			{
 				if(_y < rowTop(t) || _y >= trackBottom(t))
 					continue;
+				for(int g = 0; g < static_cast<int>(groups().size()); ++g)
+				{
+					if(!pageToggleRect(t, g).contains(_x, _y) || slots(t, g).empty())
+						continue;
+					hit.kind = HitKind::Page;
+					hit.track = t;
+					hit.group = g;
+					return hit;
+				}
 				for(const auto& page : pages(t))
 				{
 					for(const auto& k : page.sliders)
@@ -1359,20 +1456,7 @@ namespace mdJucePlugin
 					hit.kind = HitKind::Mute;
 				else if(soloRect(item.track).contains(_x, _y))
 					hit.kind = HitKind::Solo;
-				else if(_x >= soloRect(item.track).right())
-				{
-					for(int g = 0; g < static_cast<int>(groups().size()) && hit.kind == HitKind::None; ++g)
-					{
-						if(pageToggleRect(item.track, g).contains(_x, _y) && !slots(item.track, g).empty())
-						{
-							hit.kind = HitKind::Page;
-							hit.group = g;
-						}
-					}
-					if(hit.kind == HitKind::None)
-						hit = {};
-				}
-				else if(inColumn && _x < muteRect(item.track).x)
+				else if(inColumn && _x >= soloRect(item.track).right() + 1.0f)
 				{
 					hit.kind = HitKind::Choice;
 					hit.bottom = y + item.h;

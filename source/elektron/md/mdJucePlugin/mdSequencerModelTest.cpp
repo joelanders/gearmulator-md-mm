@@ -319,13 +319,14 @@ namespace
 		// A heading only names its column.
 		require(centreHit(m, columns[0].heading.row).kind == HitKind::MenuInside, "a heading is no toggle");
 
-		// The page toggles beside solo, two by two on the MD: Synth and Effects over Routing.
+		// The page toggles in the sliders' column, by each row, two by two on the MD: Synth and Effects over Routing.
 		m.closeMenu();
 		const auto synth = m.pageToggleRect(1, 0);
 		const auto routing = m.pageToggleRect(1, 2);
-		require(m.pageColumns() == 2 && synth.x > m.soloRect(1).right() && routing.x == synth.x && routing.y > synth.y
-			&& m.pageToggleRect(1, 1).right() <= m.timelineWidth() && SequencerModel::pageLetter("Effects") == "E"
-			&& SequencerModel::pageLetter("LFO 2") == "2", "page toggles beside solo");
+		require(m.pageColumns() == 2 && synth.x > m.timelineWidth() && routing.x == synth.x && routing.y > synth.y
+			&& synth.y >= m.rowTop(1) && routing.bottom() <= m.rowTop(1) + m.rowHeight()
+			&& SequencerModel::pageLetter("Effects") == "E" && SequencerModel::pageLetter("LFO 2") == "2",
+			"page toggles in the sliders' column");
 		const auto toggle = centreHit(m, m.pageToggleRect(1, 2));
 		require(toggle.kind == HitKind::Page && toggle.track == 1 && toggle.group == 2, "page toggle hit");
 		// One shows its page on the track and each selected with it whose machine has sliders in the group; a closed
@@ -340,6 +341,7 @@ namespace
 		require(m.pages(1).size() == 1 && m.pages(1)[0].sliders.size() == 7 && m.pages(4)[0].sliders.size() == 5
 			&& m.lanes(1).empty() && m.showsPage(1, 0) && m.showsPage(4, 0) && !m.showsPage(0, 0),
 			"each track takes the page, with the sliders its machine has");
+		require(m.pages(1)[0].panel.x > m.pageToggleRect(1, 1).right() + 3, "the page right of its toggles");
 		m.openMenu(1, m.rowTop(1) + m.rowHeight(), true);
 		m.chooseParam(17);
 		require(m.lanes(1) == std::vector<uint8_t>{17} && m.lanes(4) == std::vector<uint8_t>{17}, "volume on all three");
@@ -354,6 +356,46 @@ namespace
 		require(m.trackView(0).open && m.trackView(0).pages == std::vector<uint8_t>{1}, "a closed track opens with one page");
 		m.togglePage(0, 1);
 		require(!m.showsPage(0, 1) && m.trackView(0).open == !m.trackView(0).lanes.empty(), "hiding it closes the track");
+
+		// The ruler's row stands for every track: its arrow, its sliders icon and its page toggles, each over the rows'.
+		const auto cy = SequencerModel::g_topBar + SequencerModel::g_ruler / 2;
+		const auto fold = m.hitTest(10, cy);
+		const auto all = m.hitTest(m.choiceX(), cy);
+		const auto allPage = centreHit(m, m.pageToggleRect(-1, 1));
+		require(fold.kind == HitKind::Fold && fold.track == -1 && all.kind == HitKind::Choice && all.track == -1
+			&& allPage.kind == HitKind::Page && allPage.track == -1 && allPage.group == 1
+			&& m.pageToggleRect(-1, 1).x == m.pageToggleRect(3, 1).x && m.pageToggleRect(-1, 2).y < m.rowsTop()
+			&& m.hitTest(m.stepX(4), cy).kind == HitKind::None, "the ruler's controls");
+		const auto onEvery = [&](const int _group)
+		{
+			for(int t = 0; t < m.tracks(); ++t)
+				if(!m.showsPage(t, _group))
+					return false;
+			return true;
+		};
+		m.togglePage(-1, 1);
+		require(onEvery(1) && m.showsPage(-1, 1) && m.allOpen(), "a page on every track opens them all");
+		m.togglePage(3, 1);
+		require(!m.showsPage(-1, 1) && m.showsPageSomewhere(1), "all but one");
+		m.togglePage(-1, 1);
+		require(onEvery(1), "from some, the ruler's toggle shows it on all");
+		m.togglePage(-1, 1);
+		require(!m.showsPageSomewhere(1), "and then on none");
+		m.toggleTrack(-1, false);
+		require(m.allOpen(), "the ruler's arrow opens every track");
+		m.toggleTrack(-1, false);
+		require(!m.trackView(0).open && !m.trackView(1).open && !m.trackView(15).open, "and closes them");
+		m.openMenu(all.track, all.bottom, true);
+		require(m.menuTitle() == "All tracks" && m.menuTracks().size() == 16 && m.menuLit(9)
+			&& m.menuColumns()[0].items.size() == 8 && m.menuRect().right() <= m.choiceX() + 0.01f, "the menu for all");
+		m.chooseParam(17);
+		auto lanesEverywhere = true;
+		for(int t = 0; t < m.tracks(); ++t)
+			lanesEverywhere = lanesEverywhere && m.trackView(t).open && m.lanes(t) == std::vector<uint8_t>{17};
+		require(lanesEverywhere && m.menuShows(17), "a lane on every track");
+		m.chooseParam(17);
+		require(!m.menuShows(17) && m.lanes(5).empty(), "and off every track");
+		m.closeMenu();
 	}
 
 	void testEdits()
@@ -479,7 +521,8 @@ namespace
 		const auto mh = centreHit(m, m.muteRect(2));
 		require(mh.kind == HitKind::Mute && mh.track == 2 && centreHit(m, m.soloRect(2)).kind == HitKind::Solo,
 			"mute and solo hits");
-		require(m.muteRect(2).x > m.choiceX() + 8 && m.soloRect(2).right() <= m.timelineWidth(), "at the row's end");
+		require(m.muteRect(2).x >= m.sliderX() && m.soloRect(2).right() < m.choiceX() - 5
+			&& m.choiceX() + 6 <= m.timelineWidth(), "at the row's end, then the sliders icon");
 		require(m.hitTest(m.choiceX(), m.rowTop(2) + m.rowHeight() / 2).kind == HitKind::Choice, "the sliders still");
 
 		m.clickMute(2);

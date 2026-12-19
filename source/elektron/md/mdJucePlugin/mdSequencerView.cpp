@@ -486,17 +486,35 @@ namespace mdJucePlugin
 		_g.setColour(rgb(g_button));
 		_g.fillRoundedRectangle(panel, 4.0f);
 		text(_g, "Panel", panel, 13.0f, rgb(g_bright), juce::Justification::centred);
+
+		// The lock budget.
+		if(m.hasView())
+		{
+			const auto used = m.lockCount();
+			const auto limit = m.lockLimit();
+			textAt(_g, std::to_string(used) + " of " + std::to_string(limit) + " locks", panel.getX() - 16.0f,
+				Model::g_topBar / 2 + 4.0f, 11.5f, rgb(used >= limit ? g_full : used > limit - 8 ? g_bright : g_dim),
+				Align::Right);
+		}
 	}
 
 	void SequencerView::paintRuler(juce::Graphics& _g) const
 	{
-		// The lock budget, and step numbers.
+		// The row for every track: its arrow opens or closes them all, its sliders icon chooses lanes for all and
+		// its toggles show pages on all. Then step numbers.
 		const auto& m = m_model;
-		const auto used = m.lockCount();
-		const auto limit = m.lockLimit();
+		const auto& hover = m.hover();
 		const auto baseline = Model::g_topBar + 18.7f;
-		textAt(_g, std::to_string(used) + " of " + std::to_string(limit) + " locks", 12.0f, baseline, 10.5f,
-			rgb(used >= limit ? g_full : used > limit - 8 ? g_bright : g_dim));
+		const auto cy = Model::g_topBar + Model::g_ruler / 2;
+		const auto hot = [&](const HitKind _kind) { return hover.kind == _kind && hover.track < 0; };
+		_g.setColour(rgb(hot(HitKind::Fold) ? g_bright : m.allOpen() ? g_soft : g_dim));
+		chevron(_g, 8.0f, cy, m.allOpen());
+		const auto allMenu = m.menuOpen() && m.menuTrack() < 0;
+		textAt(_g, "All", m.choiceX() - 10.0f, baseline, 10.5f, rgb(hot(HitKind::Choice) || allMenu ? g_bright : g_label),
+			Align::Right);
+		_g.setColour(rgb(hot(HitKind::Choice) || allMenu ? g_bright : g_dim));
+		sliders(_g, m.choiceX(), cy);
+		paintPageToggles(_g, -1);
 		const auto sw = m.stepWidth();
 		const auto every = sw >= 16.0f ? 1 : sw >= 8.0f ? 2 : 4;
 		for(int k = 0; k < m.steps(); ++k)
@@ -615,22 +633,7 @@ namespace mdJucePlugin
 			button(m.muteRect(t), "M", m.muted(t), g_muteOn, mine && hover.kind == HitKind::Mute);
 			button(m.soloRect(t), "S", m.soloed(t), g_soloOn, mine && hover.kind == HitKind::Solo);
 
-			// Its page toggles: a letter per group, lit where the page shows, dimmed where not; none where the
-			// machine has nothing in the group.
-			const auto groups = m.groups();
-			for(int g = 0; g < static_cast<int>(groups.size()); ++g)
-			{
-				const auto r = rect(m.pageToggleRect(t, g));
-				const auto has = !m.slots(t, g).empty();
-				const auto on = has && m.showsPage(t, g);
-				const auto hot = has && mine && hover.kind == HitKind::Page && hover.group == g;
-				_g.setColour(rgb(on ? 0x5a616b : g_button, has ? 1.0f : 0.4f));
-				_g.fillRoundedRectangle(r, 1.5f);
-				if(has)
-					textAt(_g, Model::pageLetter(groups[static_cast<size_t>(g)].name), r.getCentreX(),
-						r.getBottom() - std::max(1.5f, (r.getHeight() - 6.0f) / 2), std::min(7.5f, r.getHeight()),
-						rgb(on ? g_white : hot ? g_bright : g_faint), Align::Centre);
-			}
+			paintPageToggles(_g, t);
 			if(open || rowHot || choiceHot)
 			{
 				_g.setColour(rgb(choiceHot ? g_bright : g_dim));
@@ -677,6 +680,31 @@ namespace mdJucePlugin
 		{
 			_g.setColour(juce::Colours::white.withAlpha(0.5f));
 			_g.fillRect(m.stepX(playStep), top, 1.0f, bottom - top);
+		}
+	}
+
+	void SequencerView::paintPageToggles(juce::Graphics& _g, const int _track) const
+	{
+		// A letter per group, lit where the page shows, dimmed where not; none where the machine has nothing in the
+		// group. The ruler's show what every track shows: lit where all do, half lit where some do.
+		const auto& m = m_model;
+		const auto& hover = m.hover();
+		const auto groups = m.groups();
+		for(int g = 0; g < static_cast<int>(groups.size()); ++g)
+		{
+			const auto r = rect(m.pageToggleRect(_track, g));
+			auto has = false;
+			for(int t = 0; t < m.tracks() && !has; ++t)
+				has = (_track < 0 || t == _track) && !m.slots(t, g).empty();
+			const auto on = has && m.showsPage(_track, g);
+			const auto some = has && !on && _track < 0 && m.showsPageSomewhere(g);
+			const auto hot = has && hover.kind == HitKind::Page && hover.track == _track && hover.group == g;
+			_g.setColour(rgb(on ? 0x5a616b : some ? 0x3e434b : g_button, has ? 1.0f : 0.4f));
+			_g.fillRoundedRectangle(r, 1.5f);
+			if(has)
+				textAt(_g, Model::pageLetter(groups[static_cast<size_t>(g)].name), r.getCentreX(),
+					r.getBottom() - std::max(1.5f, (r.getHeight() - 6.0f) / 2), std::min(7.5f, r.getHeight()),
+					rgb(on ? g_white : hot ? g_bright : some ? g_label : g_faint), Align::Centre);
 		}
 	}
 
@@ -1032,7 +1060,8 @@ namespace mdJucePlugin
 				const auto hot = rowHot(item.param);
 				const auto on = m.menuShows(item.param);
 				toggle(item.row, on, hot);
-				if(m.hasLocks(m.menuTrack(), item.param))
+				const auto tracks = m.menuTracks();
+				if(std::any_of(tracks.begin(), tracks.end(), [&](const int _t) { return m.hasLocks(_t, item.param); }))
 				{
 					_g.setColour(colour);
 					circle(_g, item.row.x + 8.5f, item.row.y + item.row.h / 2, 2.5f);

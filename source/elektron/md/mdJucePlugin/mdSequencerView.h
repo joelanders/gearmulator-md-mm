@@ -70,6 +70,7 @@ namespace mdJucePlugin
 		void paintTopBar(juce::Graphics& _g) const;
 		void paintRuler(juce::Graphics& _g) const;
 		void paintRows(juce::Graphics& _g) const;
+		void paintPageToggles(juce::Graphics& _g, int _track) const;	// -1: the ruler's, for every track
 		void paintLanes(juce::Graphics& _g) const;
 		void paintNotes(juce::Graphics& _g) const;
 		void paintSliders(juce::Graphics& _g) const;
