@@ -227,9 +227,9 @@ namespace md
 		Hardware& getHardware() { return *m_hardware; }
 		const Hardware& getHardware() const { return *m_hardware; }
 
-		// Direct sequencer reads and edits in emulated RAM; serviced at the start of every processAudio block.
-		RamBridge& getRamBridge() { return m_ramBridge; }
-		const RamBridge& getRamBridge() const { return m_ramBridge; }
+		// Direct sequencer reads and edits in emulated RAM; serviced at the start of every processAudio block. Shared
+		// like the front panel publisher, so a UI may keep it past the device.
+		const std::shared_ptr<RamBridge>& getRamBridge() const { return m_ramBridge; }
 
 	protected:
 		void extraLatencyChanged() override;
@@ -294,6 +294,6 @@ namespace md
 		bool m_sysexStarted = false;
 		bool m_sysexPendingCancelled = false;
 		uint64_t m_deferredStateGeneration = 0;
-		RamBridge m_ramBridge{m_model};
+		std::shared_ptr<RamBridge> m_ramBridge = std::make_shared<RamBridge>(m_model);
 	};
 }

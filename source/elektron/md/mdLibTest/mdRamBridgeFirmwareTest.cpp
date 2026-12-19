@@ -60,8 +60,9 @@ namespace
 				input = m_silence.data();
 		}
 
+		md::MachineModel model() const { return m_model; }
 		md::Hardware& hardware() { return m_device->getHardware(); }
-		md::RamBridge& bridge() { return m_device->getRamBridge(); }
+		md::RamBridge& bridge() { return *m_device->getRamBridge(); }
 		md::MicrocontrollerRamBridgeMemory memory() { return md::MicrocontrollerRamBridgeMemory(hardware().getUC()); }
 
 		void render(const uint32_t _frames)
@@ -413,6 +414,37 @@ namespace
 			<< after.rowCount << " rows\n";
 	}
 
+	// The working kit: a name, a known machine on every track, and a knob turn on the panel lands on the first
+	// synthesis parameter of the track being edited (track 1 after boot) and nowhere else.
+	void testKit(Machine& _machine)
+	{
+		auto& bridge = _machine.bridge();
+		auto mem = _machine.memory();
+		const auto& l = bridge.layout();
+		md::RamKitView before, after;
+		bridge.readKit(mem, before);
+		require(before.name[0] != 0, "kit has no name");
+		for(int t = 0; t < l.tracks; ++t)
+		{
+			const auto machine = before.machines[static_cast<size_t>(t)];
+			require(_machine.model() == md::MachineModel::Monomachine ? machine < 64 : machine < 256,
+				"track " + std::to_string(t + 1) + " machine id out of range");
+			for(uint32_t p = 0; p < l.kitParamCount; ++p)
+				require(before.params[static_cast<size_t>(t)][p] <= 127, "kit parameter out of range");
+		}
+		const auto knob = before.params[0][0];
+		const int turn = knob > 100 ? -3 : 3;
+		_machine.turn(PanelEncoder::DataEntryA, turn);
+		bridge.readKit(mem, after);
+		require(after.params[0][0] == knob + turn, "knob A turn did not land on track 1 parameter 0");
+		auto expect = before.params;
+		expect[0][0] = after.params[0][0];
+		require(after.params == expect && after.machines == before.machines, "knob A turn changed other kit bytes");
+		std::cout << "  kit \"" << before.name.data() << "\": track 1 machine " << before.machines[0] << ", knob A "
+			<< static_cast<int>(knob) << " -> " << static_cast<int>(after.params[0][0]) << '\n';
+		_machine.turn(PanelEncoder::DataEntryA, -turn);
+	}
+
 	bool run(const md::MachineModel _model, const char* _env, const Script& _script, const char* _name)
 	{
 		const auto* path = std::getenv(_env);
@@ -424,6 +456,8 @@ namespace
 		std::cout << _name << ":\n";
 		Machine machine(_model, path);
 		machine.boot();
+		require(machine.bridge().isAvailable(), "bridge not available on the supported image");
+		testKit(machine);
 		testPanelEquivalence(machine, _script);
 		std::cout << "  panel locks and trig deletion: identical bytes\n";
 		testPlayback(machine, _script);

@@ -11,8 +11,9 @@
 namespace md
 {
 	// Reads and edits the sequencer state of Machinedrum UW OS 1.63 and Monomachine OS 1.32b in place, in the patch
-	// RAM the firmware plays from. The supported ROM loader accepts exactly these two images, so the addresses are
-	// fixed. Edits follow the firmware's own rules (lock rows kept sorted by track then parameter, rows inserted and
+	// RAM the firmware plays from. Each map holds for one firmware image only, named by its fingerprint: on any
+	// other image (another OS version, custom firmware) the bridge stays off, refuses every edit and touches no
+	// memory. Edits follow the firmware's own rules (lock rows kept sorted by track then parameter, rows inserted and
 	// removed in place, a trig's locks removed with it); firmware tests compare the result byte for byte with edits
 	// made on the emulated front panel.
 	//
@@ -45,6 +46,7 @@ namespace md
 	struct RamBridgeLayout
 	{
 		MachineModel model;
+		uint64_t firmware;	// fingerprint of the image this map was made on
 		int tracks, steps, lockRows, lockParams, patterns, songRows;
 		uint32_t patternBase, patternStride, patternBytes;
 		uint32_t extBase, extStride, extBytes;	// MD steps 33-64 record, zero on the MM
@@ -52,6 +54,9 @@ namespace md
 		uint32_t notes;							// MM per-step notes, zero on the MD
 		uint32_t workingSong, songRowBytes;
 		uint32_t livePattern, liveNextPattern, liveStep, liveSongRow, liveClock;	// liveNextPattern: MM only
+		uint32_t workingKit, kitName, kitNameBytes;	// the kit the sequencer plays with
+		uint32_t kitParams, kitParamStride, kitParamCount;	// parameter p of track t at kitParams + t * stride + p
+		uint32_t kitMachines, kitMachineBytes;	// big-endian machine id per track
 	};
 
 	struct RamPlayState
@@ -71,13 +76,23 @@ namespace md
 		std::array<uint8_t, 64> values{};	// per step; 0xff = not locked on that step
 	};
 
+	// The working kit: each track's machine and its parameters' own values, the ones a trig without a lock plays.
+	struct RamKitView
+	{
+		std::array<char, 17> name{};
+		std::array<uint16_t, 16> machines{};
+		std::array<std::array<uint8_t, 64>, 16> params{};	// by lock parameter number; 0xff where the kit has none
+	};
+
 	struct RamPatternView
 	{
 		int pattern = -1;
 		uint8_t length = 0;
 		std::array<uint64_t, 16> trigs{};	// bit s = step s + 1 (MM: the amp trigs)
+		std::array<std::array<uint8_t, 64>, 6> notes{};	// MM: per track and step, 0xff = none; all 0xff on the MD
 		std::array<RamLockRow, 64> rows{};	// in the firmware's order
 		int rowCount = 0;
+		RamKitView kit;
 		uint32_t block = 0;
 	};
 
@@ -87,7 +102,8 @@ namespace md
 		NoChange,
 		OutOfRange,
 		NoFreeRow,
-		NotReady
+		NotReady,
+		WrongFirmware
 	};
 
 	struct RamEdit
@@ -126,6 +142,7 @@ namespace md
 		// Direct access: emulation thread only, or with the device lock held.
 		RamPlayState readPlay(RamBridgeMemory& _mem) const;
 		void readPattern(RamBridgeMemory& _mem, int _pattern, RamPatternView& _out) const;
+		void readKit(RamBridgeMemory& _mem, RamKitView& _out) const;
 		RamEditResult setTrig(RamBridgeMemory& _mem, int _pattern, int _track, int _step, bool _on, uint8_t _note = 0x30);
 		RamEditResult setLock(RamBridgeMemory& _mem, int _pattern, int _track, int _param, int _step, uint8_t _value);
 		RamEditResult clearLock(RamBridgeMemory& _mem, int _pattern, int _track, int _param, int _step);
@@ -139,11 +156,14 @@ namespace md
 		// g_watchNone (default) publishes no pattern, g_watchPlaying the one being played.
 		void watchPattern(const int _pattern) { m_watch.store(_pattern, std::memory_order_relaxed); }
 
-		// Emulation thread, once per block. With _ready false (firmware still booting, or a project state restore
+		// Emulation thread, once per block, with the running image's fingerprint. On another image queued edits are
+		// refused and nothing is read. With _ready false (firmware still booting, or a project state restore
 		// pending) queued edits are kept and nothing is published.
-		void service(RamBridgeMemory& _mem, bool _ready);
+		void service(RamBridgeMemory& _mem, uint64_t _firmware, bool _ready);
 
 		// Any thread.
+		// False until the first block, and whenever the running image is not the one this map was made on.
+		bool isAvailable() const { return m_available.load(std::memory_order_relaxed); }
 		RamPlayState latestPlay() const;
 		bool latestPattern(RamPatternView& _out) const;
 		uint32_t appliedCount() const { return m_applied.load(std::memory_order_relaxed); }
@@ -174,6 +194,7 @@ namespace md
 		std::atomic<uint32_t> m_applied{0};
 		std::atomic<uint32_t> m_refused{0};
 		std::atomic<int> m_watch{g_watchNone};
+		std::atomic<bool> m_available{false};
 		mutable std::mutex m_viewMutex;	// the emulation thread only ever try_locks it
 		RamPatternView m_view;
 		RamPatternView m_scratch;

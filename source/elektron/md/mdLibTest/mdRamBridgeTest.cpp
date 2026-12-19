@@ -145,11 +145,30 @@ namespace
 		for(uint32_t i = 0; i < md::RamBridge::g_queueSize; ++i)
 			require(viaQueue.submit(edit), "submit within capacity");
 		require(!viaQueue.submit(edit), "submit past capacity");
-		viaQueue.service(queued, false);
+		viaQueue.service(queued, l.firmware, false);
 		require(viaQueue.appliedCount() == 0, "not ready: edits wait");
-		viaQueue.service(queued, true);
+		viaQueue.service(queued, l.firmware, true);
 		require(viaQueue.appliedCount() == md::RamBridge::g_queueSize, "all applied");
 		viaCalls.apply(direct, edit);
+		require(viaQueue.isAvailable(), "available on the mapped image");
+
+		// Any other image: edits are refused, memory is left alone and nothing is published.
+		{
+			FakeMemory other;
+			initPattern(other, l, 5, 16);
+			const auto before = other.m_bytes;
+			const auto refused = viaQueue.refusedCount();
+			const auto block = viaQueue.latestPlay().block;
+			for(int i = 0; i < 3; ++i)
+				require(viaQueue.submit(edit), "submit on another image");
+			viaQueue.service(other, l.firmware ^ 1, true);
+			require(!viaQueue.isAvailable(), "unavailable on another image");
+			require(viaQueue.refusedCount() == refused + 3, "edits refused on another image");
+			require(other.m_bytes == before, "another image's memory untouched");
+			require(viaQueue.latestPlay().block == block, "nothing published on another image");
+			viaQueue.service(queued, l.firmware, true);
+			require(viaQueue.isAvailable(), "available again on the mapped image");
+		}
 
 		// Edits from another thread land in order and leave the same bytes as direct calls.
 		const auto make = [&](const int _i)
@@ -174,7 +193,7 @@ namespace
 		});
 		const auto before = viaQueue.appliedCount() + viaQueue.refusedCount();
 		while(!done || viaQueue.appliedCount() + viaQueue.refusedCount() - before < static_cast<uint32_t>(count))
-			viaQueue.service(queued, true);
+			viaQueue.service(queued, l.firmware, true);
 		producer.join();
 		for(int i = 0; i < count; ++i)
 			viaCalls.apply(direct, make(i));
@@ -188,7 +207,7 @@ namespace
 		viaQueue.watchPattern(md::RamBridge::g_watchPlaying);
 		md::RamPatternView view;
 		require(!viaQueue.latestPattern(view), "nothing published before a watch");
-		viaQueue.service(queued, true);
+		viaQueue.service(queued, l.firmware, true);
 		const auto play = viaQueue.latestPlay();
 		require(play.pattern == 7 && play.step == 12 && play.songRow == 3 && play.clock == 200, "play state");
 		require(viaQueue.latestPattern(view) && view.pattern == 7, "the playing pattern is published");
