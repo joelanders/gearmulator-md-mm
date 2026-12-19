@@ -2,8 +2,10 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "mdLib/mdrambridge.h"
@@ -12,38 +14,59 @@ namespace mdJucePlugin
 {
 	struct MachineInfo;
 
-	// The pattern board: a plugin-native view of the pattern being played, drawn over the hardware panel. A top bar,
-	// the timeline (tracks as rows, each trig as a one-step cell, lock lanes under the selected track) and a module
-	// with the parameter values of the selected trigs. It reads and edits the pattern through md::RamBridge.
+	// The pattern board: a plugin-native view of the pattern being played, drawn over the hardware panel. A top bar, then
+	// the tracks as rows, each trig a one-step cell. A track can be opened to show what is chosen for it: parameters as
+	// lanes under its row, with the value each trig plays and, at the lane's end, a slider with the parameter's name
+	// and value; and pages of sliders, four by two as the machine's knobs are, in the column on the right beside the row
+	// and its lanes. It reads and edits the pattern through md::RamBridge.
 	//
-	// Selection follows the mockups: a click picks a trig, cmd/ctrl-click adds or removes one, shift-click picks a
-	// range, and a sideways drag sweeps a band over a track. Lock edits move every selected trig by the same amount.
+	// There is no selected track. The selection is a set of trigs on any tracks, plus tracks picked by name, and either
+	// may be empty; an edit on a selected track reaches every selected track. A click picks a trig, cmd/ctrl-click adds
+	// or drops one, shift-click picks the rectangle from the anchor to it, and a drag sweeps a rectangle over the rows.
 	//
 	// Geometry is in dp from the board's top left. Free of RmlUi and JUCE, so it can be tested on its own.
 	class SequencerModel
 	{
 	public:
 		static constexpr float g_topBar = 44.0f;
-		static constexpr float g_moduleWidth = 320.0f;
+		static constexpr float g_sliderWidth = 75.0f;	// a slider's whole travel, in a lane or a page
+		static constexpr float g_sliderHeight = 16.0f;
+		static constexpr float g_sliderGap = 3.0f;	// between a page's sliders
+		static constexpr float g_pageRow = g_sliderHeight + g_sliderGap;
+		static constexpr float g_sliderInset = 8.0f;	// a lane's slider, and the row's buttons, from the steps' end
+		// The pages' column, on the right: four sliders across, and room for the scroll bar.
+		static constexpr float g_columnWidth = 4 * g_sliderWidth + 3 * g_sliderGap + 21.0f;
 		static constexpr float g_ruler = 30.0f;
 		static constexpr float g_gutter = 96.0f;
-		static constexpr float g_right = 16.0f;
+		static constexpr float g_pageToggle = 9.0f;	// a page's toggle at a track's row's end, square
 		static constexpr float g_bottom = 8.0f;
-		static constexpr float g_rowMax = 52.0f;
-		static constexpr float g_rowMin = 18.0f;
-		static constexpr float g_laneMax = 40.0f;
-		static constexpr float g_lanesMax = 120.0f;	// lanes share this height; rows leave room for it
-		static constexpr float g_number = 72.0f;	// module: a value's width
-		static constexpr float g_numberHeight = 40.0f;
-		static constexpr float g_groupHeader = 18.0f;
-		static constexpr float g_groupGap = 8.0f;
+		static constexpr float g_rowMax = 23.0f;
+		static constexpr float g_rowMin = 18.0f;	// rows shrink to this before the board scrolls
+		static constexpr float g_semitone = 6.0f;	// a note's height in the notes lane
+		static constexpr int g_noteSpan = 13;	// the notes lane shows at least this many notes
+		static constexpr int g_notes = -2;	// the param of an MM track's notes lane, as an item
+		static constexpr float g_laneMargin = 3.0f;	// a lane's values keep this far from its edges
+		static constexpr int g_slidersPerRow = 4;
+		static constexpr float g_pageGap = 4.0f;
+		static constexpr float g_roomyStep = 18.0f;	// lanes print their locks' values from this step width on
 		static constexpr uint8_t g_maxValue = 127;
+		static constexpr int g_groupSize = 8;
+
+		// The menu that chooses a track's parameters: a column per parameter group.
+		static constexpr float g_menuPad = 6.0f;
+		static constexpr float g_menuTitle = 24.0f;
+		static constexpr float g_menuColumn = 176.0f;
+		static constexpr float g_menuGap = 4.0f;
+		static constexpr float g_menuRow = 20.0f;
+		static constexpr int g_menuColumnsPerRow = 4;
 
 		struct Rect
 		{
 			float x = 0, y = 0, w = 0, h = 0;
 			bool contains(const float _x, const float _y) const { return _x >= x && _x < x + w && _y >= y && _y < y + h; }
 			bool empty() const { return w <= 0 || h <= 0; }
+			float bottom() const { return y + h; }
+			float right() const { return x + w; }
 		};
 
 		enum class HitKind
@@ -51,12 +74,19 @@ namespace mdJucePlugin
 			None,
 			PlayButton,
 			PanelButton,
-			PageTab,
-			Chip,		// the selection chip in the module: clears the selection
-			Number,		// a parameter value in the module
-			Track,		// a track's name
-			Cell,		// a track's step
-			Lane		// a lock lane's step, on the selected track
+			Fold,		// the arrow by a track's number: opens or closes the track
+			Name,		// a track's name
+			Choice,		// the sliders icon at the end of a track's row: opens its choice of lanes and pages
+			Cell,		// a step in a track's row, with or without a trig
+			Lane,		// a trig's segment in a lane
+			Slider,		// a slider: at a lane's end, or in a page
+			Mute,		// a track's mute button, at its row's end
+			Solo,		// its solo button
+			Page,		// one of its page toggles, beside solo: shows or hides the group's page
+			Note,		// a step in the notes lane, at a note (param), with or without the trig's note there
+			MenuOutside,	// anywhere outside the open menu: closes it
+			MenuInside,		// in the menu, on nothing in particular
+			MenuToggle		// in the menu: a parameter's row, its lane
 		};
 
 		struct Hit
@@ -64,31 +94,101 @@ namespace mdJucePlugin
 			HitKind kind = HitKind::None;
 			int track = -1;
 			int step = -1;
-			int lane = -1;
 			int param = -1;
-			int page = -1;
+			int group = -1;		// Page
+			float bottom = 0;	// Choice: where a menu opened from here goes
+
+			bool operator==(const Hit& _o) const
+			{
+				return kind == _o.kind && track == _o.track && step == _o.step && param == _o.param && group == _o.group;
+			}
+			bool operator!=(const Hit& _o) const { return !(*this == _o); }
 		};
 
-		// A parameter group in the module: a heading and the eight parameters from _first on.
+		struct Trig
+		{
+			int track = -1;
+			int step = -1;
+
+			bool operator==(const Trig& _o) const { return track == _o.track && step == _o.step; }
+			bool operator<(const Trig& _o) const { return track != _o.track ? track < _o.track : step < _o.step; }
+		};
+
+		// What a track shows: lanes, as lock parameter numbers, each with its slider at its end; and pages of sliders, as
+		// group numbers. Both in order.
+		struct TrackView
+		{
+			bool open = false;
+			std::vector<uint8_t> lanes;
+			std::vector<uint8_t> pages;
+
+			bool operator==(const TrackView& _o) const { return open == _o.open && lanes == _o.lanes && pages == _o.pages; }
+		};
+
+		// A page of sliders as drawn: a group's parameters the track's machine has, each where its knob is.
+		struct PageSlider
+		{
+			int param = -1;
+			Rect rect;
+		};
+
+		struct Page
+		{
+			int group = -1;
+			Rect panel;
+			std::vector<PageSlider> sliders;
+		};
+
+		// A row of the timeline: a track's row (param -1), its notes lane (g_notes) or one of its lanes.
+		struct Item
+		{
+			int track = -1;
+			int param = -1;
+			float y = 0;
+			float h = 0;
+		};
+
+		// A rectangle being swept, in dp.
+		struct Band
+		{
+			float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+		};
+
 		struct Group
 		{
 			std::string name;
 			int first = 0;
 		};
 
-		enum class ValueState
+		// A slider's state: over the track's selected trigs, or with none the kit's value.
+		struct SliderState
 		{
-			Unknown,
-			Base,		// no trig selected: the kit's value
-			Unlocked,	// the selected trigs play the kit's value
-			SomeLocked,
-			Locked
+			bool selected = false;	// the track has selected trigs
+			bool locked = false;	// some of them have a lock
+			int lo = -1;
+			int hi = -1;
 		};
 
-		struct Band
+		// One track's share of an edit: its selected trigs' locks, from where they were, or else its kit value.
+		struct PlanRow
 		{
 			int track = -1;
-			float from = 0, to = 0;	// in steps
+			std::vector<int> steps;
+			std::vector<int> start;
+			int kit = -1;	// the kit's value, where the edit is the kit's
+		};
+
+		struct MenuItem
+		{
+			int param = -1;
+			Rect row;
+		};
+
+		struct MenuColumn
+		{
+			int group = -1;
+			MenuItem heading;	// param -1
+			std::vector<MenuItem> items;
 		};
 
 		SequencerModel(md::MachineModel _model, float _width, float _height);
@@ -108,75 +208,164 @@ namespace mdJucePlugin
 		int steps() const;	// the pattern's length, 1 to 64
 		bool trig(int _track, int _step) const;
 		bool locked(int _track, int _step) const;
+		bool hasLocks(int _track, int _param) const;
+		std::vector<uint8_t> lockedParams(int _track) const;
 		std::optional<uint8_t> lock(int _track, int _step, int _param) const;
 		int base(int _track, int _param) const;	// the kit's value, or -1
 		int value(int _track, int _step, int _param) const;	// the lock, else the kit's value, or -1
 		int lockCount() const { return m_view.rowCount; }
 		int lockLimit() const { return m_layout.lockRows; }
 
-		// Names. Synthesis parameters take the knob names of the track's machine.
+		// Names. Synthesis parameters take the knob names of the track's machine, and a machine's unused knobs none.
 		std::string trackName(int _track) const;	// the machine, as in "TRX-BD", or "Track 1"
-		std::string kitName() const;
-		std::string laneLabel(int _param) const;	// the full name, as a lane shows it
-		std::string numberLabel(int _param) const;	// the name within its group, as the module shows it
-		std::string valueText(int _param, int _value) const;
-		uint32_t trackColour(int _track) const;	// 0xrrggbb, by machine family
 
-		// Selection: the selected track, and trigs on it.
-		int selectedTrack() const { return m_selected; }
-		void selectTrack(int _track);
-		const std::vector<int>& selection() const { return m_selection; }
-		bool isSelected(int _step) const;
-		int anchor() const { return m_anchor; }
+		// Notes, on the MM: each trig plays one, and an open track shows them in its notes lane, a piano roll.
+		bool hasNotes() const { return m_model == md::MachineModel::Monomachine; }
+		int note(int _track, int _step) const;	// the trig's note, or -1
+		static std::string noteName(int _note);	// as Live names them: 60 is C3
+
+		// Mutes and solos. Mutes are the machine's own, global and kept by it; solo is the board's, done with them:
+		// while any track is soloed every other one is muted on the machine too, and the mutes set here are kept to
+		// be put back. When the machine's mutes change some other way (its panel), they are taken as they are.
+		bool muted(int _track) const;	// its mute is on
+		bool soloed(int _track) const;
+		bool silent(int _track) const;	// muted on the machine, by its own mute or by another's solo
+		uint16_t wantedMutes() const;	// what the machine's mutes are to be
+		bool mutesPending() const { return m_mutesPending; }	// they are not yet
+		void clickMute(int _track);
+		// Solo is exclusive, as in Live: a click solos the track alone, or ends its solo; _add adds or drops it.
+		void clickSolo(int _track, bool _add);
+		void settleMutes();	// the machine did not take them: take its own
+		std::string kitName() const;
+		std::string label(int _track, int _param) const;
+		bool bipolar(int _param) const;	// shown from -64 to 63, with 64 as zero
+		std::string valueText(int _param, int _value) const;
+		std::string rangeText(int _param, int _lo, int _hi) const;
+		uint32_t trackColour(int _track) const;	// 0xrrggbb, by machine family
+		std::vector<Group> groups() const;
+		std::vector<int> slots(int _track, int _group) const;	// the group's parameters the track's machine has
+
+		// Selection.
+		const std::vector<Trig>& picked() const { return m_picked; }
+		const std::vector<int>& pickedTracks() const { return m_pickedTracks; }	// picked by name
+		bool isPicked(int _track, int _step) const;
+		std::vector<int> pickedSteps(int _track) const;
+		std::vector<int> linked() const;	// the selected tracks: by name and by their trigs
+		bool isLinked(int _track) const;
+		std::vector<int> targets(int _track) const;	// the tracks an edit on this one reaches
+		std::vector<int> linkRows(int _track, int _param) const;	// of those, the ones whose parameter has its name
+		// The trigs a lane edit on this one moves: the selected trigs whose parameter has its name, if it is selected.
+		std::vector<Trig> lanePairs(int _track, int _step, int _param) const;
+		const std::optional<Trig>& anchor() const { return m_anchor; }
 		void clearSelection();
-		// A click on the trig at _step: _add (cmd/ctrl) adds or removes it, _range (shift) picks the track's trigs
-		// from the anchor to it. A plain click picks it alone, and a second one drops it; in a lock lane a click on a
-		// trig that is already picked keeps the selection, so all of it can be dragged.
-		void clickTrig(int _track, int _step, bool _add, bool _range, bool _inLane);
-		// Sweeping a band over a track: picks _keep plus every trig whose cell the band touches.
-		void sweep(int _track, float _from, float _to, const std::vector<int>& _keep, int _anchor);
+		// A click on a track's name picks the track alone, and a second one drops it; _add picks or drops it.
+		void clickName(int _track, bool _add);
+		// A click on a step: on a trig, picks it alone; _add picks or drops it; _range picks the rectangle from the
+		// anchor. On an empty step, clears the selection unless _add.
+		void clickCell(int _track, int _step, bool _add, bool _range);
+		// Sweeping a rectangle: picks _base plus every trig whose cell it touches; _keepTracks keeps the named tracks.
+		void sweep(const Band& _band, const std::vector<Trig>& _base, bool _keepTracks);
 		void endSweep() { m_band.reset(); }
 		const std::optional<Band>& band() const { return m_band; }
 
-		// The selected track's lanes: its locked parameters, in order.
-		const std::vector<uint8_t>& lanes() const { return m_lanes; }
+		// What each track shows. Opening a track that shows nothing yet gives it its locked parameters as lanes and its
+		// machine's own (synthesis) page.
+		const TrackView& trackView(int _track) const;
+		void setTrackView(int _track, TrackView _view);
+		TrackView defaults(int _track) const;
+		// Opens or closes the track and those selected with it; _all, every track.
+		void toggleTrack(int _track, bool _all);
+		std::string saveTracks() const;
+		void loadTracks(const std::string& _text);
+		uint32_t tracksRevision() const { return m_tracksRevision; }	// changes whenever what a track shows does
 
-		// Module: the pages (the MM has two, the MD one) and the groups on the current page.
-		int pages() const;
-		int page() const { return m_page; }
-		void setPage(int _page);
-		std::string pageName(int _page) const;
-		std::vector<Group> groups() const;
-		ValueState valueState(int _param) const;
-		std::string valueRangeText(int _param) const;	// one value, or the range over the selection
-		std::string selectionText() const;	// what the module's chip says, as in "A01 step 5"
+		// Pages: each group's toggle at the end of a track's row shows or hides its page, on the track and those
+		// selected with it. A page shown on a closed track opens it, with that page alone.
+		bool showsPage(int _track, int _group) const;	// open, with the page
+		void togglePage(int _track, int _group);
+		static std::string pageLetter(const std::string& _groupName);	// S for Synth, 1 for LFO 1
+
+		// The menu that chooses the lanes a track and those selected with it show.
+		void openMenu(int _track, float _bottom, bool _right);
+		void closeMenu() { m_menu.reset(); }
+		bool menuOpen() const { return m_menu.has_value(); }
+		int menuTrack() const { return m_menu ? m_menu->track : -1; }
+		bool menuRight() const { return m_menu && m_menu->right; }	// opened from the sliders icon
+		std::vector<int> menuTracks() const;
+		std::string menuTitle() const;
+		Rect menuRect() const;
+		std::vector<MenuColumn> menuColumns() const;
+		bool menuShows(int _param) const;	// the menu's track shows the parameter as a lane
+		bool menuLit(int _track) const;	// the menu chooses for this track
+		// The menu's toggles, on the menu's tracks: a parameter's lane.
+		void chooseParam(int _param);
+
+		// Pointer: what it is over, or what a drag holds; lit() is true for the labels of what an action there would
+		// move, or whose choice it would open.
+		void setHover(const Hit& _hit) { m_hover = _hit; }
+		const Hit& hover() const { return m_hover; }
+		bool lit(int _track, int _param) const;
+
+		// Values and edits.
+		SliderState sliderState(int _track, int _param) const;
+		std::vector<PlanRow> sliderPlan(int _track, int _param) const;
+		std::vector<PlanRow> lanePlan(int _track, int _step, int _param) const;
+		std::vector<Trig> sliderUnlocks(int _track, int _param) const;
 
 		// Geometry.
-		float timelineWidth() const { return m_width - g_moduleWidth; }
-		float stepsWidth() const { return timelineWidth() - g_gutter - g_right; }
+		float timelineWidth() const { return m_width - g_columnWidth; }
+		// Right of the steps: a track's sliders icon, mute, solo and page toggles; each lane's slider.
+		float rightWidth() const;
+		float stepsWidth() const { return timelineWidth() - g_gutter - rightWidth(); }
 		float stepWidth() const;
 		float stepX(int _step) const;
 		float stepAt(float _x) const;	// in steps, clamped to the pattern
-		float rowHeight() const;
-		float laneHeight() const;
-		float rowTop(int _track) const;
 		float rowsTop() const { return g_topBar + g_ruler; }
-		float rowsBottom() const;
-		float laneTop(int _lane) const;
-		float laneValueY(int _lane, int _value) const;
-		int laneValueAt(int _lane, float _y) const;
-		Rect cell(int _track, int _step) const;		// the step's whole column in the row
-		Rect trigRect(int _track, int _step) const;	// a trig, as drawn
+		float rowsBottom() const { return m_height - g_bottom; }	// where the rows' room ends
+		float rowHeight() const { return m_rowHeight; }
+		float rowTop(int _track) const;
+		float trackBottom(int _track) const;	// below its row and lanes, or its pages
+		float contentBottom() const { return m_contentBottom - m_scroll; }
+		const std::vector<Item>& items() const { return m_items; }	// unscrolled: subtract scroll()
+		const std::vector<uint8_t>& lanes(int _track) const;	// as drawn: none while closed
+		// Lanes are as tall as trig rows.
+		float laneHeight() const { return m_rowHeight; }
+		float laneTravel() const { return m_rowHeight - 2 * g_laneMargin; }	// from a lane's lowest value to its highest
+		float laneTop(int _track, int _lane) const;
+		float laneValueY(float _laneTop, int _value) const;
+		int laneValueAt(float _laneTop, float _y) const;
+		Rect cell(int _track, int _step) const;
+		Rect trigRect(int _track, int _step) const;
+		float sliderX() const { return g_gutter + stepsWidth() + g_sliderInset; }	// where the lanes' sliders start
+		Rect sliderRect(int _track, int _lane) const;	// a lane's slider, at its end
+		Rect muteRect(int _track) const;
+		Rect soloRect(int _track) const;
+		int pageColumns() const;	// the toggles' columns, in two rows
+		Rect pageToggleRect(int _track, int _group) const;
+		// The notes lane: the notes from noteLow() at its bottom to noteHigh() at its top, one g_semitone each.
+		float notesTop(int _track) const { return rowTop(_track) + m_rowHeight; }
+		float notesHeight(int _track) const;	// zero while closed, and on the MD
+		int noteLow(int _track) const;
+		int noteHigh(int _track) const;
+		float noteY(int _track, int _note) const;	// the top of the note's row
+		int noteAt(int _track, float _y) const;
+		Rect noteRect(int _track, int _step) const;	// the trig's note; empty without one
+		float pagesHeight(int _track) const;	// the track's pages, stacked
+		std::vector<Page> pages(int _track) const;	// as drawn
+		float scroll() const { return m_scroll; }
+		float maxScroll() const;
+		void scrollBy(float _dy);
+		Rect scrollTrack() const;	// empty unless the board scrolls
+		Rect scrollThumb() const;
 		Rect playButton() const;
 		Rect panelButton() const;
-		Rect chip() const;
-		Rect pageTab(int _page) const;
-		Rect number(int _param) const;		// empty where the current page does not show it
-		float groupTop(int _group) const;
+		float choiceX() const { return sliderX() + 8.0f; }	// the sliders icon's centre
 		Hit hitTest(float _x, float _y) const;
 
 		// Edits for the bridge.
 		md::RamEdit trigEdit(int _track, int _step, bool _on) const;
+		// The step's note: a trig's, or a new trig's with it.
+		md::RamEdit noteEdit(int _track, int _step, int _note) const;
 		// A lock goes on a step with a trig only, as on the machine.
 		std::optional<md::RamEdit> lockEdit(int _track, int _step, int _param, int _value) const;
 		std::optional<md::RamEdit> unlockEdit(int _track, int _step, int _param) const;
@@ -185,11 +374,23 @@ namespace mdJucePlugin
 		static std::string patternName(int _pattern);
 
 	private:
+		struct Menu
+		{
+			int track = -1;
+			float bottom = 0;
+			bool right = false;
+		};
+
 		const MachineInfo* machine(int _track) const;
-		void updateLanes();
+		std::vector<uint8_t> shown(int _track, const std::vector<uint8_t>& _params) const;
+		std::vector<MenuColumn> menuLayout(Rect& _rect) const;
+		void relayout();
+		void choose(std::vector<uint8_t> TrackView::*_list, int _item, bool _add, const std::function<bool(int)>& _has);
+		std::vector<Page> layPages(int _track) const;	// from the track's top
+		void tracksChanged();
 		uint8_t noteFor(int _track, int _step) const;
-		bool bipolar(int _param) const;
-		bool shown(int _param) const;
+		uint16_t trackMask() const { return static_cast<uint16_t>((1u << m_tracks) - 1); }
+		void adoptMutes();
 
 		const md::MachineModel m_model;
 		const md::RamBridgeLayout& m_layout;
@@ -199,11 +400,31 @@ namespace mdJucePlugin
 		md::RamPatternView m_view;
 		int m_step = -1;
 		bool m_playing = false;
-		int m_selected = 0;
-		std::vector<int> m_selection;
-		int m_anchor = -1;
+
+		std::vector<Trig> m_picked;	// sorted
+		std::vector<int> m_pickedTracks;	// sorted
+		std::optional<Trig> m_anchor;
 		std::optional<Band> m_band;
-		std::vector<uint8_t> m_lanes;
-		int m_page = 0;
+
+		std::array<TrackView, 16> m_trackViews{};
+		uint32_t m_tracksRevision = 0;
+		std::optional<Menu> m_menu;
+		Hit m_hover;
+		uint16_t m_userMutes = 0;
+		uint16_t m_solos = 0;
+		bool m_mutesPending = false;
+
+		// Layout, from what the tracks show; unscrolled.
+		float m_rowHeight = g_rowMax;
+		std::array<float, 16> m_rowTop{};
+		std::array<float, 16> m_trackBottom{};
+		std::array<std::vector<uint8_t>, 16> m_lanes{};	// what each track's lanes and pages are, as drawn
+		std::array<std::vector<Page>, 16> m_pages{};
+		std::array<float, 16> m_notesHeight{};
+		std::array<int, 16> m_noteLow{};
+		std::array<int, 16> m_noteHigh{};
+		float m_contentBottom = 0;
+		float m_scroll = 0;
+		std::vector<Item> m_items;
 	};
 }

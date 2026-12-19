@@ -21,7 +21,8 @@ namespace md
 			0x28d205, 0, 0x261aa7, 0x2b18f5, 0x284c61,
 			0x100000, 0x0a, 16,
 			0x1a, 24, 24,
-			0x1aa, 4};
+			0x1aa, 4,
+			0x28b34a, 0};
 
 		// Monomachine OS 1.32b. A pattern is one 0x1978-byte record, identical to its decoded SysEx dump. Trigs are
 		// 13 blocks of six big-endian 64-bit words; lock masks are 8 bytes per track with parameter p at bit (p & 7)
@@ -37,7 +38,8 @@ namespace md
 			0x2bda2d, 0x2bda35, 0x257e57, 0x26b93b, 0x2bdf3d,
 			0x100028, 0, 11,
 			0x11, 72, 64,
-			0x1c1, 1};
+			0x1c1, 1,
+			0x1fff3f, 4};
 
 		// A trig placed from the MM panel sets the amp, filter and LFO trigs and the block at +0x120.
 		constexpr uint32_t g_mmTrigBlocks[] = {0x000, 0x030, 0x060, 0x120};
@@ -409,6 +411,19 @@ namespace md
 		return true;
 	}
 
+	uint16_t RamBridge::readMutes(RamBridgeMemory& _mem) const
+	{
+		if(!m_layout.mutes)
+			return 0;
+		if(!m_layout.muteStride)
+			return static_cast<uint16_t>(_mem.read8(m_layout.mutes) << 8 | _mem.read8(m_layout.mutes + 1));
+		uint16_t mutes = 0;
+		for(int t = 0; t < m_layout.tracks; ++t)
+			if(_mem.read8(m_layout.mutes + static_cast<uint32_t>(t) * m_layout.muteStride))
+				mutes = static_cast<uint16_t>(mutes | 1u << t);
+		return mutes;
+	}
+
 	void RamBridge::readKit(RamBridgeMemory& _mem, RamKitView& _out) const
 	{
 		const auto kit = m_layout.workingKit;
@@ -467,6 +482,7 @@ namespace md
 			return;
 		readPattern(_mem, watch == g_watchPlaying ? play.pattern : watch, m_scratch);
 		readKit(_mem, m_scratch.kit);
+		m_scratch.mutes = readMutes(_mem);
 		m_scratch.block = block;
 		// Never wait for the UI: if it is copying the last view, skip this block's publish.
 		if(m_viewMutex.try_lock())

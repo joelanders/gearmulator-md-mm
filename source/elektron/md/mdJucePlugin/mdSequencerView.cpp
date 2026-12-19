@@ -17,6 +17,7 @@ namespace mdJucePlugin
 	namespace
 	{
 		using Model = SequencerModel;
+		using HitKind = SequencerModel::HitKind;
 
 		juce::Colour rgb(const uint32_t _rgb, const float _alpha = 1.0f)
 		{
@@ -42,14 +43,84 @@ namespace mdJucePlugin
 			_g.drawText(utf8(_text), _area, _just, true);
 		}
 
+		enum class Align
+		{
+			Left,
+			Centre,
+			Right
+		};
+
+		// Text on a baseline, as the mockups place it.
+		void textAt(juce::Graphics& _g, const std::string& _text, const float _x, const float _baseline, const float _size,
+			const juce::Colour _colour, const Align _align = Align::Left)
+		{
+			const juce::Font font(_size);
+			const auto s = utf8(_text);
+			auto x = _x;
+			if(_align != Align::Left)
+			{
+				const auto w = font.getStringWidthFloat(s);
+				x -= _align == Align::Centre ? w / 2 : w;
+			}
+			juce::GlyphArrangement glyphs;
+			glyphs.addLineOfText(font, s, x, _baseline);
+			_g.setColour(_colour);
+			glyphs.draw(_g);
+		}
+
 		void circle(juce::Graphics& _g, const float _x, const float _y, const float _r)
 		{
 			_g.fillEllipse(_x - _r, _y - _r, 2 * _r, 2 * _r);
 		}
 
-		void ring(juce::Graphics& _g, const float _x, const float _y, const float _r, const float _thickness)
+		void stroke(juce::Graphics& _g, const juce::Path& _path, const float _width)
 		{
-			_g.drawEllipse(_x - _r, _y - _r, 2 * _r, 2 * _r, _thickness);
+			_g.strokePath(_path, juce::PathStrokeType(_width, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+		}
+
+		// A small arrow: pointing right when closed, down when open.
+		void chevron(juce::Graphics& _g, const float _cx, const float _cy, const bool _open)
+		{
+			juce::Path p;
+			if(_open)
+			{
+				p.startNewSubPath(_cx - 3.5f, _cy - 1.75f);
+				p.lineTo(_cx, _cy + 1.75f);
+				p.lineTo(_cx + 3.5f, _cy - 1.75f);
+			}
+			else
+			{
+				p.startNewSubPath(_cx - 1.75f, _cy - 3.5f);
+				p.lineTo(_cx + 1.75f, _cy);
+				p.lineTo(_cx - 1.75f, _cy + 3.5f);
+			}
+			stroke(_g, p, 1.5f);
+		}
+
+		// The button that opens a track's choice of lanes and pages: two sliders.
+		void sliders(juce::Graphics& _g, const float _cx, const float _cy)
+		{
+			juce::Path p;
+			p.startNewSubPath(_cx - 5.0f, _cy - 2.5f);
+			p.lineTo(_cx + 5.0f, _cy - 2.5f);
+			p.startNewSubPath(_cx - 5.0f, _cy + 2.5f);
+			p.lineTo(_cx + 5.0f, _cy + 2.5f);
+			stroke(_g, p, 1.25f);
+			circle(_g, _cx - 2.0f, _cy - 2.5f, 1.75f);
+			circle(_g, _cx + 2.0f, _cy + 2.5f, 1.75f);
+		}
+
+		// The menu's icon, in a 12 dp square: a lane's step line.
+		void laneIcon(juce::Graphics& _g, const float _x, const float _y)
+		{
+			juce::Path p;
+			p.startNewSubPath(_x + 1.0f, _y + 8.5f);
+			p.lineTo(_x + 4.5f, _y + 8.5f);
+			p.lineTo(_x + 4.5f, _y + 4.0f);
+			p.lineTo(_x + 8.0f, _y + 4.0f);
+			p.lineTo(_x + 8.0f, _y + 6.5f);
+			p.lineTo(_x + 11.0f, _y + 6.5f);
+			_g.strokePath(p, juce::PathStrokeType(1.5f));
 		}
 
 		// A size the skin gave the body, in dp: its own property where it is in dp, else its laid-out size.
@@ -67,7 +138,7 @@ namespace mdJucePlugin
 		{
 			if(_a.pattern != _b.pattern || _a.length != _b.length || _a.trigs != _b.trigs || _a.notes != _b.notes
 				|| _a.rowCount != _b.rowCount || _a.kit.name != _b.kit.name || _a.kit.machines != _b.kit.machines
-				|| _a.kit.params != _b.kit.params)
+				|| _a.kit.params != _b.kit.params || _a.mutes != _b.mutes)
 				return false;
 			for(int r = 0; r < _a.rowCount; ++r)
 			{
@@ -81,19 +152,25 @@ namespace mdJucePlugin
 
 		// The firmware moves its clock byte only while playing; a step is at most half a second at 30 BPM.
 		constexpr double g_playingTimeoutMilliseconds = 700.0;
+		// RmlUi's wheel unit, in pixels.
+		constexpr float g_wheelUnit = 80.0f;
 
 		// The mockups' palette.
-		constexpr uint32_t g_board = 0x141619;
 		constexpr uint32_t g_bar = 0x212429;
 		constexpr uint32_t g_timeline = 0x111315;
-		constexpr uint32_t g_block = 0x22262c;
-		constexpr uint32_t g_beat = 0x1c1e22;
-		constexpr uint32_t g_moduleBg = 0x181a1e;
+		// Grounds: trig rows lightest, lanes a step darker under them, each in two shades that alternate every four steps;
+		// a lane's ground runs on under its slider.
+		constexpr uint32_t g_rowA = 0x282b31;
+		constexpr uint32_t g_rowB = 0x222529;
+		constexpr uint32_t g_laneA = 0x1e2024;
+		constexpr uint32_t g_laneB = 0x18191d;
+		constexpr uint32_t g_laneGround = 0x16171a;
+		constexpr uint32_t g_column = 0x16181b;
 		constexpr uint32_t g_edge = 0x0b0c0e;
+		constexpr uint32_t g_laneEdge = 0x0f1012;	// between a track's row and its lanes, and between lanes
 		constexpr uint32_t g_button = 0x2d3137;
 		constexpr uint32_t g_well = 0x17191c;
 		constexpr uint32_t g_tabOn = 0x34383f;
-		constexpr uint32_t g_rule = 0x24272c;
 		constexpr uint32_t g_bright = 0xe4e7eb;
 		constexpr uint32_t g_text = 0xd9dde2;
 		constexpr uint32_t g_soft = 0xc3c9d1;
@@ -104,13 +181,31 @@ namespace mdJucePlugin
 		constexpr uint32_t g_off = 0x4a5059;
 		constexpr uint32_t g_grey = 0x8d949e;
 		constexpr uint32_t g_full = 0xd9776e;
+		constexpr uint32_t g_sliderWell = 0x25282d;
+		constexpr uint32_t g_sliderWellHot = 0x2b2e34;
+		constexpr uint32_t g_sliderFill = 0x3d424a;
+		constexpr uint32_t g_sliderFillHot = 0x484e57;
+		constexpr uint32_t g_white = 0xf1f3f5;
+		constexpr uint32_t g_menu = 0x23262b;
+		constexpr uint32_t g_menuEdge = 0x30343b;
+		constexpr uint32_t g_menuHover = 0x2a2e34;
+		constexpr uint32_t g_toggleOn = 0x3a3f47;
+		constexpr uint32_t g_scrollTrack = 0x1f2226;
+		constexpr uint32_t g_muteOn = 0xd0a23e;
+		constexpr uint32_t g_soloOn = 0x5d9fd8;
+		constexpr uint32_t g_onText = 0x16181b;
+		constexpr double g_muteTimeoutMilliseconds = 1000.0;
 	}
 
-	SequencerView::SequencerView(const md::MachineModel _model, Rml::Element& _body, Press _press, Close _close)
+	SequencerView::SequencerView(const md::MachineModel _model, Rml::Element& _body, Press _press, Close _close,
+		Open _open, SetKit _setKit, SetMute _setMute)
 		: m_body(_body)
 		, m_model(_model, bodyDp(_body, Rml::PropertyId::Width), bodyDp(_body, Rml::PropertyId::Height))
 		, m_press(std::move(_press))
 		, m_close(std::move(_close))
+		, m_openBoard(std::move(_open))
+		, m_setKit(std::move(_setKit))
+		, m_setMute(std::move(_setMute))
 	{
 		auto* doc = m_body.GetOwnerDocument();
 		if(!doc)
@@ -140,11 +235,53 @@ namespace mdJucePlugin
 		});
 		juceRmlUi::EventListener::Add(m_canvas, Rml::EventId::Mousedown, [this](Rml::Event& _e) { onMouseDown(_e); });
 		juceRmlUi::EventListener::Add(m_canvas, Rml::EventId::Drag, [this](Rml::Event& _e) { onDrag(_e); });
-		juceRmlUi::EventListener::Add(m_canvas, Rml::EventId::Dragend, [this](Rml::Event&) { onMouseUp(); });
-		juceRmlUi::EventListener::Add(m_canvas, Rml::EventId::Mouseup, [this](Rml::Event&) { onMouseUp(); });
+		juceRmlUi::EventListener::Add(m_canvas, Rml::EventId::Dragend, [this](Rml::Event&) { onMouseUp(true); });
+		juceRmlUi::EventListener::Add(m_canvas, Rml::EventId::Mouseup, [this](Rml::Event&) { onMouseUp(true); });
 		juceRmlUi::EventListener::Add(m_canvas, Rml::EventId::Dblclick, [this](Rml::Event& _e) { onDoubleClick(_e); });
 		juceRmlUi::EventListener::Add(m_canvas, Rml::EventId::Mousemove, [this](Rml::Event& _e) { onMouseMove(_e); });
-		juceRmlUi::EventListener::Add(m_canvas, Rml::EventId::Mouseout, [this](Rml::Event&) { setHover(-1, -1); });
+		juceRmlUi::EventListener::Add(m_canvas, Rml::EventId::Mousescroll, [this](Rml::Event& _e) { onScroll(_e); });
+		juceRmlUi::EventListener::Add(m_canvas, Rml::EventId::Mouseout, [this](Rml::Event&)
+		{
+			if(m_gesture == Gesture::None)
+				setHover({});
+		});
+
+		// The way back from the panel: a button in the strip of port names along its top, between MIDI THRU and DC
+		// IN, drawn as the board's own buttons are.
+		const auto md = _model == md::MachineModel::Machinedrum;
+		auto button = doc->CreateElement("div");
+		button->SetId("sequencerBoardButton");
+		button->SetProperty(Rml::PropertyId::Position, Rml::Style::Position::Absolute);
+		button->SetProperty(Rml::PropertyId::Left, Rml::Property(md ? 871.0f : 843.0f, Rml::Unit::DP));
+		button->SetProperty(Rml::PropertyId::Top, Rml::Property(7.0f, Rml::Unit::DP));
+		button->SetProperty(Rml::PropertyId::Width, Rml::Property(60.0f, Rml::Unit::DP));
+		button->SetProperty(Rml::PropertyId::Height, Rml::Property(22.0f, Rml::Unit::DP));
+		button->SetProperty(Rml::PropertyId::ZIndex, Rml::Property(99.0f, Rml::Unit::NUMBER));
+		button->SetProperty(Rml::PropertyId::Display, Rml::Style::Display::None);
+		m_openButton = m_body.AppendChild(std::move(button));
+		m_openCanvas = juceRmlUi::ElemCanvas::create(m_openButton);
+		m_openCanvas->setClearEveryFrame(true);
+		m_openCanvas->setRepaintGraphicsCallback([this](const juce::Image&, juce::Graphics& _g)
+		{
+			paintOpenButton(_g);
+		});
+		juceRmlUi::EventListener::Add(m_openCanvas, Rml::EventId::Mousedown, [this](Rml::Event& _e)
+		{
+			if(juceRmlUi::helper::getMouseButton(_e) != juceRmlUi::MouseButton::Left
+				|| juceRmlUi::helper::isContextMenu(_e))
+				return;
+			_e.StopPropagation();
+			m_openHot = false;
+			if(m_openBoard)
+				m_openBoard();
+		});
+		const auto hot = [this](const bool _hot)
+		{
+			m_openHot = _hot;
+			m_openCanvas->repaint();
+		};
+		juceRmlUi::EventListener::Add(m_openCanvas, Rml::EventId::Mouseover, [hot](Rml::Event&) { hot(true); });
+		juceRmlUi::EventListener::Add(m_openCanvas, Rml::EventId::Mouseout, [hot](Rml::Event&) { hot(false); });
 	}
 
 	SequencerView::~SequencerView()
@@ -156,8 +293,13 @@ namespace mdJucePlugin
 	void SequencerView::setOpen(const bool _open)
 	{
 		if(!_open)
-			onMouseUp();
+		{
+			onMouseUp(false);
+			m_model.closeMenu();
+		}
 		m_open = _open;
+		const auto bridge = m_bridge.lock();
+		showOpenButton(!_open && bridge && bridge->isAvailable());
 		if(m_board)
 		{
 			if(_open)
@@ -170,9 +312,17 @@ namespace mdJucePlugin
 		repaint();
 	}
 
+	void SequencerView::loadTracks(const std::string& _text)
+	{
+		onMouseUp(false);
+		m_model.loadTracks(_text);
+		repaint();
+	}
+
 	void SequencerView::tick(const std::shared_ptr<md::RamBridge>& _bridge, const double _nowMilliseconds)
 	{
 		m_bridge = _bridge;
+		showOpenButton(!m_open && _bridge && _bridge->isAvailable());
 		if(!m_open || !_bridge)
 			return;
 
@@ -199,6 +349,31 @@ namespace mdJucePlugin
 				changed = true;
 			}
 		}
+
+		// Mutes and solos reach the machine as its own mutes; what it does not take within a second, it keeps.
+		if(m_model.hasView())
+		{
+			const auto machine = m_model.view().mutes;
+			if(m_commandedMutes < 0)
+				m_commandedMutes = machine;
+			const auto wanted = m_model.wantedMutes();
+			if(wanted != m_commandedMutes)
+			{
+				bool sent = true;
+				for(int t = 0; t < m_model.tracks(); ++t)
+					if((wanted ^ m_commandedMutes) >> t & 1)
+						sent = m_setMute && m_setMute(t, (wanted >> t & 1) != 0) && sent;
+				m_commandedMutes = wanted;
+				m_mutesSentAt = sent ? _nowMilliseconds : -1e9;
+			}
+			else if(m_model.mutesPending() && _nowMilliseconds - m_mutesSentAt > g_muteTimeoutMilliseconds)
+			{
+				m_model.settleMutes();
+				changed = true;
+			}
+			if(!m_model.mutesPending())
+				m_commandedMutes = machine;
+		}
 		if(changed)
 			repaint();
 	}
@@ -215,12 +390,51 @@ namespace mdJucePlugin
 		if(size.x <= 0 || m_model.width() <= 0)
 			return;
 
+		const auto& m = m_model;
 		juce::Graphics::ScopedSaveState state(_g);
-		_g.addTransform(juce::AffineTransform::scale(size.x / m_model.width()));
-		_g.fillAll(rgb(g_board));
+		_g.addTransform(juce::AffineTransform::scale(size.x / m.width()));
+		const auto tw = m.timelineWidth();
+		_g.setColour(rgb(g_timeline));
+		_g.fillRect(0.0f, Model::g_topBar, tw, m.height() - Model::g_topBar);
+		_g.setColour(rgb(g_column));
+		_g.fillRect(tw, Model::g_topBar, m.width() - tw, m.height() - Model::g_topBar);
+		_g.setColour(rgb(g_edge));
+		_g.fillRect(tw, Model::g_topBar, 1.0f, m.height() - Model::g_topBar);
 		paintTopBar(_g);
-		paintTimeline(_g);
-		paintModule(_g);
+		if(!m.hasView())
+		{
+			text(_g, "Waiting for the machine", {Model::g_gutter, m.rowsTop(), 300, 20}, 13.0f, rgb(g_dim));
+			return;
+		}
+		paintRuler(_g);
+		{
+			juce::Graphics::ScopedSaveState clip(_g);
+			_g.reduceClipRegion(juce::Rectangle<float>(0.0f, m.rowsTop(), m.width(), m.height() - m.rowsTop())
+				.getSmallestIntegerContainer());
+			paintRows(_g);
+			paintLanes(_g);
+			paintNotes(_g);
+			paintSliders(_g);
+		}
+
+		// A rectangle being swept, and the scroll bar once open tracks outgrow the board.
+		if(const auto& band = m.band())
+		{
+			const auto r = juce::Rectangle<float>::leftTopRightBottom(std::min(band->x0, band->x1),
+				std::min(band->y0, band->y1), std::max(band->x0, band->x1), std::max(band->y0, band->y1));
+			_g.setColour(rgb(g_soft, 0.08f));
+			_g.fillRect(r);
+			_g.setColour(rgb(g_soft, 0.6f));
+			_g.drawRect(r, 1.0f);
+		}
+		if(const auto track = m.scrollTrack(); !track.empty())
+		{
+			_g.setColour(rgb(g_scrollTrack));
+			_g.fillRoundedRectangle(rect(track), 1.5f);
+			_g.setColour(rgb(g_off));
+			_g.fillRoundedRectangle(rect(m.scrollThumb()), 1.5f);
+		}
+		paintMenu(_g);
 	}
 
 	void SequencerView::paintTopBar(juce::Graphics& _g) const
@@ -274,160 +488,189 @@ namespace mdJucePlugin
 		text(_g, "Panel", panel, 13.0f, rgb(g_bright), juce::Justification::centred);
 	}
 
-	void SequencerView::paintTimeline(juce::Graphics& _g) const
+	void SequencerView::paintRuler(juce::Graphics& _g) const
+	{
+		// The lock budget, and step numbers.
+		const auto& m = m_model;
+		const auto used = m.lockCount();
+		const auto limit = m.lockLimit();
+		const auto baseline = Model::g_topBar + 18.7f;
+		textAt(_g, std::to_string(used) + " of " + std::to_string(limit) + " locks", 12.0f, baseline, 10.5f,
+			rgb(used >= limit ? g_full : used > limit - 8 ? g_bright : g_dim));
+		const auto sw = m.stepWidth();
+		const auto every = sw >= 16.0f ? 1 : sw >= 8.0f ? 2 : 4;
+		for(int k = 0; k < m.steps(); ++k)
+		{
+			if(k % every != 0 && k % 4 != 0)
+				continue;
+			const auto colour = k == m.playStep() ? 0xffffff : k % 4 == 0 ? 0xaab1bb : g_faint;
+			textAt(_g, std::to_string(k + 1), m.stepX(k) + sw / 2, baseline, 10.5f, rgb(colour), Align::Centre);
+		}
+	}
+
+	void SequencerView::paintRows(juce::Graphics& _g) const
 	{
 		const auto& m = m_model;
-		const auto tw = m.timelineWidth();
-		_g.setColour(rgb(g_timeline));
-		_g.fillRect(0.0f, Model::g_topBar, tw, m.height() - Model::g_topBar);
-		if(!m.hasView())
-		{
-			text(_g, "Waiting for the machine", {Model::g_gutter, m.rowsTop(), 300, 20}, 13.0f, rgb(g_dim));
-			return;
-		}
-
-		const auto sel = m.selectedTrack();
-		const auto accent = rgb(m.trackColour(sel));
+		const auto w = m.width();
 		const auto steps = m.steps();
 		const auto x0 = Model::g_gutter;
-		const auto xw = m.stepsWidth();
 		const auto sw = m.stepWidth();
 		const auto rh = m.rowHeight();
-		const auto lh = m.laneHeight();
-		const auto& lanes = m.lanes();
-		const auto top = m.rowsTop();
-		const auto bottom = m.rowsBottom();
-		const auto selTop = m.rowTop(sel);
-		const auto selHeight = rh + static_cast<float>(lanes.size()) * lh;
+		const auto top = m.rowsTop() - m.scroll();
+		const auto bottom = m.contentBottom();
 		const auto playStep = m.playStep();
+		const auto& hover = m.hover();
+		const auto menuTracks = m.menuTracks();
 
-		// The pattern's block, the selected track's band and its lanes, beats and the playing step.
-		_g.setColour(rgb(g_block));
-		_g.fillRoundedRectangle(x0 + 1.5f, top, xw - 3.0f, bottom - top, 4.0f);
-		_g.setColour(juce::Colours::white.withAlpha(0.025f));
-		_g.fillRect(0.0f, selTop, tw, selHeight);
-		_g.setColour(juce::Colours::white.withAlpha(0.02f));
-		for(size_t i = 0; i < lanes.size(); ++i)
-			_g.fillRect(x0, m.laneTop(static_cast<int>(i)) + 1.0f, xw, lh - 2.0f);
-		_g.setColour(rgb(g_beat));
-		for(int k = 4; k < steps; k += 4)
-			_g.fillRect(m.stepX(k) - 0.5f, top, 1.0f, bottom - top);
+		// Grounds: trig rows, and lanes a step darker, every four steps in the other shade, as bars are in Live; a lane's
+		// ground runs the board's width, to its slider.
+		const auto bands = [&](const float _y, const float _h, const uint32_t _even, const uint32_t _odd)
+		{
+			for(int k = 0; k < steps; k += 4)
+			{
+				const auto x = m.stepX(k);
+				_g.setColour(rgb((k / 4) % 2 == 0 ? _even : _odd));
+				_g.fillRect(x, _y, m.stepX(std::min(k + 4, steps)) - x, _h);
+			}
+		};
+		for(const auto& item : m.items())
+		{
+			const auto y = item.y - m.scroll();
+			if(y > m.height() || y + item.h < m.rowsTop())
+				continue;
+			if(item.param == -1)
+			{
+				bands(y, item.h, g_rowA, g_rowB);
+				continue;
+			}
+			_g.setColour(rgb(g_laneGround));
+			_g.fillRect(0.0f, y, m.timelineWidth(), item.h);
+			bands(y, item.h, g_laneA, g_laneB);
+		}
+		_g.setColour(juce::Colours::white.withAlpha(0.03f));
+		for(const auto t : m.linked())
+			_g.fillRect(0.0f, m.rowTop(t), w, m.trackBottom(t) - m.rowTop(t));
+
+		// Faint lines between steps, on rows and lanes, so each cell reads on its own (what is left under a track whose
+		// pages outgrow its lanes stays bare); and a firm line between tracks.
+		_g.setColour(juce::Colours::black.withAlpha(0.2f));
+		for(const auto& item : m.items())
+		{
+			const auto y = item.y - m.scroll();
+			if(y > m.height() || y + item.h < m.rowsTop())
+				continue;
+			for(int k = 1; k < steps; ++k)
+				if(k % 4 != 0)
+					_g.fillRect(m.stepX(k) - 0.5f, y, 1.0f, item.h);
+		}
+		// Each lane is edged above and below, across the board to its slider.
+		_g.setColour(rgb(g_laneEdge));
+		for(const auto& item : m.items())
+		{
+			const auto y = item.y - m.scroll();
+			if(item.param == -1 || y > m.height() || y + item.h < m.rowsTop())
+				continue;
+			_g.fillRect(0.0f, y - 0.5f, m.timelineWidth(), 1.0f);
+			_g.fillRect(0.0f, y + item.h - 0.5f, m.timelineWidth(), 1.0f);
+		}
+		_g.setColour(rgb(g_edge));
+		for(int t = 0; t + 1 < m.tracks(); ++t)
+			_g.fillRect(0.0f, m.trackBottom(t) - 0.5f, w, 1.0f);
 		if(playStep >= 0 && playStep < steps)
 		{
 			_g.setColour(juce::Colours::white.withAlpha(0.05f));
 			_g.fillRect(m.stepX(playStep), top, sw, bottom - top);
 		}
 
-		// Ruler: the lock budget, and step numbers.
-		const auto used = m.lockCount();
-		const auto limit = m.lockLimit();
-		text(_g, std::to_string(used) + " of " + std::to_string(limit) + " locks",
-			{12, Model::g_topBar, x0 - 14, Model::g_ruler}, 10.5f,
-			rgb(used >= limit ? g_full : used > limit - 8 ? g_bright : g_dim));
-		const auto every = sw >= 16.0f ? 1 : sw >= 8.0f ? 2 : 4;
-		for(int k = 0; k < steps; ++k)
-		{
-			if(k % every != 0 && k % 4 != 0)
-				continue;
-			const auto colour = k == playStep ? 0xffffff : k % 4 == 0 ? 0xaab1bb : g_faint;
-			text(_g, std::to_string(k + 1), {m.stepX(k) + sw / 2 - 14, Model::g_topBar + 6, 28, 18}, 10.5f,
-				rgb(colour), juce::Justification::centred);
-		}
-
-		// Tracks: number, machine, and a cell per trig. Grey for the others, the track's colour for the selected one.
+		// Tracks: arrow, number, machine, trig cells (in the track's colour while selected), and the choice's sliders.
 		for(int t = 0; t < m.tracks(); ++t)
 		{
 			const auto yt = m.rowTop(t);
-			const auto selected = t == sel;
+			if(yt > m.height() || m.trackBottom(t) < m.rowsTop())
+				continue;
+			const auto cy = yt + rh / 2;
+			const auto linked = m.isLinked(t);
 			const auto colour = rgb(m.trackColour(t));
-			text(_g, std::to_string(t + 1), {12, yt, 18, rh}, 10.5f, rgb(g_dim));
+			const auto open = m.trackView(t).open;
+			const auto mine = hover.track == t && hover.kind != HitKind::MenuInside && hover.kind != HitKind::MenuToggle;
+			const auto nameHot = mine && (hover.kind == HitKind::Name || hover.kind == HitKind::Cell);
+			const auto rowHot = mine && (nameHot || hover.kind == HitKind::Fold || hover.kind == HitKind::Choice);
+			const auto choiceHot = (mine && hover.kind == HitKind::Choice)
+				|| std::find(menuTracks.begin(), menuTracks.end(), t) != menuTracks.end();
+
+			const auto silent = m.silent(t);
+			_g.setColour(rgb(mine && hover.kind == HitKind::Fold ? g_bright : open ? g_soft : g_dim));
+			chevron(_g, 8.0f, cy, open);
+
+			// Mute and solo, as on a track in Live.
+			const auto button = [&](const Model::Rect& _r, const char* _label, const bool _on, const uint32_t _onColour,
+				const bool _hot)
+			{
+				const auto r = rect(_r);
+				_g.setColour(rgb(_on ? _onColour : g_button, _on && _hot ? 0.85f : 1.0f));
+				_g.fillRoundedRectangle(r, 3.0f);
+				textAt(_g, _label, r.getCentreX(), r.getCentreY() + 3.6f, 10.0f,
+					rgb(_on ? g_onText : _hot ? g_bright : g_dim), Align::Centre);
+			};
+			button(m.muteRect(t), "M", m.muted(t), g_muteOn, mine && hover.kind == HitKind::Mute);
+			button(m.soloRect(t), "S", m.soloed(t), g_soloOn, mine && hover.kind == HitKind::Solo);
+
+			// Its page toggles: a letter per group, lit where the page shows, dimmed where not; none where the
+			// machine has nothing in the group.
+			const auto groups = m.groups();
+			for(int g = 0; g < static_cast<int>(groups.size()); ++g)
+			{
+				const auto r = rect(m.pageToggleRect(t, g));
+				const auto has = !m.slots(t, g).empty();
+				const auto on = has && m.showsPage(t, g);
+				const auto hot = has && mine && hover.kind == HitKind::Page && hover.group == g;
+				_g.setColour(rgb(on ? 0x5a616b : g_button, has ? 1.0f : 0.4f));
+				_g.fillRoundedRectangle(r, 1.5f);
+				if(has)
+					textAt(_g, Model::pageLetter(groups[static_cast<size_t>(g)].name), r.getCentreX(),
+						r.getBottom() - std::max(1.5f, (r.getHeight() - 6.0f) / 2), std::min(7.5f, r.getHeight()),
+						rgb(on ? g_white : hot ? g_bright : g_faint), Align::Centre);
+			}
+			if(open || rowHot || choiceHot)
+			{
+				_g.setColour(rgb(choiceHot ? g_bright : g_dim));
+				sliders(_g, m.choiceX(), cy);
+			}
+			textAt(_g, std::to_string(t + 1), 15.0f, cy + 3.8f, 10.5f, rgb(g_dim));
 			// Long machine names (SWAVE-PULS) get a smaller size rather than an ellipsis.
 			const auto name = utf8(m.trackName(t));
-			auto size = rh < 30 ? 12.0f : 13.0f;
+			auto size = 12.0f;
 			while(size > 10.0f && juce::Font(size).getStringWidthFloat(name) > x0 - 34)
 				size -= 0.5f;
-			text(_g, m.trackName(t), {30, yt, x0 - 32, rh}, size, selected ? colour : rgb(g_soft));
+			// A silent track's name and trigs are dimmed.
+			const auto nameColour = linked ? colour : rgb(nameHot ? g_bright : g_soft);
+			textAt(_g, m.trackName(t), 30.0f, cy + 4.3f, size, silent ? nameColour.withMultipliedAlpha(0.45f) : nameColour);
+
 			for(int s = 0; s < steps; ++s)
 			{
 				if(!m.trig(t, s))
 					continue;
 				const auto r = rect(m.trigRect(t, s));
+				const auto picked = m.isPicked(t, s);
 				const auto lockedHere = m.locked(t, s);
-				if(selected)
-					_g.setColour(colour.withAlpha(m.isSelected(s) ? 0.9f : lockedHere ? 0.6f : 0.38f));
+				const auto radius = std::min(3.0f, r.getWidth() / 2);
+				const auto dim = silent ? 0.4f : 1.0f;
+				if(linked)
+					_g.setColour(colour.withAlpha((picked ? 0.9f : lockedHere ? 0.6f : 0.38f) * dim));
 				else
-					_g.setColour(rgb(g_grey, 0.32f));
-				_g.fillRoundedRectangle(r, std::min(3.0f, r.getWidth() / 2));
-				if(lockedHere && !selected && r.getWidth() > 12.0f)
+					_g.setColour(rgb(g_grey, 0.32f * dim));
+				_g.fillRoundedRectangle(r, radius);
+				if(lockedHere && !linked && r.getWidth() > 12.0f)
 				{
 					_g.setColour(rgb(0xe8eaed, 0.75f));
 					circle(_g, r.getRight() - 6.0f, yt + std::min(10.0f, rh / 2), 2.2f);
 				}
+				if(picked)
+				{
+					_g.setColour(colour);
+					_g.drawRoundedRectangle(r.reduced(0.6f), radius, 1.25f);
+				}
 			}
-		}
-		_g.setColour(accent);
-		_g.fillRect(0.0f, selTop, 2.0f, selHeight);
-
-		// The selected trigs are outlined; in the lanes their columns are lit, as a selected time range is in Live.
-		for(const auto s : m.selection())
-		{
-			const auto r = m.trigRect(sel, s);
-			_g.setColour(accent);
-			_g.drawRoundedRectangle(r.x + 0.6f, r.y + 0.6f, r.w - 1.2f, r.h - 1.2f, 3.0f, 1.25f);
-			_g.setColour(juce::Colours::white.withAlpha(0.06f));
-			for(size_t i = 0; i < lanes.size(); ++i)
-				_g.fillRect(r.x, m.laneTop(static_cast<int>(i)) + 1.0f, r.w, lh - 2.0f);
-		}
-
-		// Lock lanes, drawn as automation is in Live but held to the trigs: each trig gets a flat segment across its own
-		// cell at the value it plays, in the track's colour where it has a lock and grey where it plays the kit's
-		// value. Nothing is drawn between trigs. The segment under the pointer, or being dragged, is thicker and shows
-		// its value.
-		for(size_t i = 0; i < lanes.size(); ++i)
-		{
-			const auto lane = static_cast<int>(i);
-			const auto param = lanes[i];
-			const auto lt = m.laneTop(lane);
-			if(lh >= 10.0f)
-				text(_g, m.laneLabel(param), {0, lt, x0 - 10, lh}, 10.5f, rgb(g_label), juce::Justification::centredRight);
-			const auto base = m.base(sel, param);
-			for(int s = 0; s < steps; ++s)
-			{
-				if(!m.trig(sel, s))
-					continue;
-				const auto l = m.lock(sel, s, param);
-				const auto v = l ? static_cast<int>(*l) : base;
-				if(v < 0)
-					continue;
-				const auto r = m.trigRect(sel, s);
-				const auto y = m.laneValueY(lane, v);
-				const auto hot = lane == m_hoverLane && s == m_hoverStep;
-				const auto thickness = hot ? 2.5f : l ? 1.75f : 1.25f;
-				if(m.isSelected(s))
-					_g.setColour(rgb(l ? 0xf1f3f5 : g_label));
-				else
-					_g.setColour(l ? accent : rgb(g_grey, 0.55f));
-				_g.fillRect(r.x, y - thickness / 2, r.w, thickness);
-				if(!hot)
-					continue;
-				const auto label = m.valueText(param, v);
-				const auto above = y - lt >= 15.0f;
-				const juce::Rectangle<float> area(r.x, above ? y - 15.0f : y + 2.0f, 40.0f, 13.0f);
-				_g.setColour(rgb(g_timeline, 0.8f));
-				_g.fillRoundedRectangle(area.withWidth(juce::Font(10.5f).getStringWidthFloat(utf8(label)) + 6.0f), 2.0f);
-				text(_g, label, area.translated(3.0f, 0.0f), 10.5f, rgb(g_bright));
-			}
-		}
-
-		// A band being swept.
-		if(const auto& band = m.band(); band && band->track >= 0)
-		{
-			const juce::Rectangle<float> r(x0 + band->from * sw, m.rowTop(band->track) + 1.5f,
-				(band->to - band->from) * sw, rh - 3.0f);
-			_g.setColour(accent.withAlpha(0.1f));
-			_g.fillRoundedRectangle(r, 3.0f);
-			_g.setColour(accent.withAlpha(0.75f));
-			_g.drawRoundedRectangle(r, 3.0f, 1.0f);
 		}
 
 		if(playStep >= 0 && playStep < steps)
@@ -437,80 +680,376 @@ namespace mdJucePlugin
 		}
 	}
 
-	void SequencerView::paintModule(juce::Graphics& _g) const
+	void SequencerView::paintLanes(juce::Graphics& _g) const
 	{
+		// Lock lanes, drawn as automation is in Live: a faint grey line across the pattern at the kit's value, stepping
+		// to each lock's value across its trig's cell in the track's colour. Selected trigs' segments, and the one under
+		// the pointer, show brighter. Where cells are wide enough each lock prints its value in the half of the lane the
+		// line leaves; selected trigs, and the one under the pointer, always do.
 		const auto& m = m_model;
-		const auto x0 = m.timelineWidth();
-		_g.setColour(rgb(g_moduleBg));
-		_g.fillRect(x0, Model::g_topBar, m.width() - x0, m.height() - Model::g_topBar);
-		_g.setColour(rgb(g_edge));
-		_g.fillRect(x0, Model::g_topBar, 1.0f, m.height() - Model::g_topBar);
-		if(!m.hasView())
-			return;
-
-		const auto sel = m.selectedTrack();
-		const auto accent = rgb(m.trackColour(sel));
-		const auto name = utf8(m.trackName(sel));
-		const juce::Font nameFont(17.0f);
-		const auto nameWidth = nameFont.getStringWidthFloat(name);
-		_g.setColour(accent);
-		_g.setFont(nameFont);
-		_g.drawText(name, juce::Rectangle<float>(x0 + 16, Model::g_topBar + 14, nameWidth + 4, 24),
-			juce::Justification::centredLeft);
-		text(_g, "Track " + std::to_string(sel + 1), {x0 + 26 + nameWidth, Model::g_topBar + 17, 80, 20}, 10.5f,
-			rgb(g_caption));
-
-		if(!m.selection().empty())
+		const auto x0 = Model::g_gutter;
+		const auto sw = m.stepWidth();
+		const auto roomy = sw >= Model::g_roomyStep;
+		const auto& hover = m.hover();
+		for(const auto& item : m.items())
 		{
-			const auto chip = rect(m.chip());
-			_g.setColour(accent.withAlpha(0.13f));
-			_g.fillRoundedRectangle(chip, 10.0f);
-			text(_g, m.selectionText(), chip, 10.5f, accent, juce::Justification::centred);
-		}
+			if(item.param < 0)
+				continue;
+			const auto t = item.track;
+			const auto p = item.param;
+			const auto lt = item.y - m.scroll();
+			const auto lh = item.h;
+			if(lt > m.height() || lt + lh < m.rowsTop())
+				continue;
+			const auto colour = rgb(m.trackColour(t));
+			const auto base = m.base(t, p);
 
-		if(m.pages() > 1)
-		{
-			const auto first = m.pageTab(0);
-			_g.setColour(rgb(g_well));
-			_g.fillRoundedRectangle(first.x - 2, first.y - 2, first.w * static_cast<float>(m.pages()) + 4, first.h + 4, 4.0f);
-			for(int p = 0; p < m.pages(); ++p)
+			// Values never run together: one that would touch its neighbour on its line is left out, and the
+			// hovered segment's value always shows.
+			const juce::Font valueFont(9.5f);
+			const auto valueOf = [&](const int _step)
 			{
-				const auto r = rect(m.pageTab(p));
-				if(p == m.page())
+				const auto l = m.lock(t, _step, p);
+				return l ? static_cast<int>(*l) : base;
+			};
+			const auto valueSpan = [&](const int _step, const int _value)
+			{
+				const auto w = valueFont.getStringWidthFloat(utf8(m.valueText(p, _value)));
+				const auto left = m.stepX(_step) + sw / 2 - w / 2;
+				return juce::Range<float>(left, left + w);
+			};
+			const auto hotStep = hover.kind == HitKind::Lane && hover.track == t && hover.param == p ? hover.step : -1;
+			const auto hotValue = hotStep >= 0 && m.trig(t, hotStep) ? valueOf(hotStep) : -1;
+			const auto hotSpan = hotValue >= 0 ? valueSpan(hotStep, hotValue) : juce::Range<float>();
+			float lastRight[2] = {-1.0e9f, -1.0e9f};
+			constexpr float gap = 4.0f;
+
+			auto lastY = -1.0f;
+			for(int s = 0; s < m.steps(); ++s)
+			{
+				const auto trig = m.trig(t, s);
+				const auto picked = trig && m.isPicked(t, s);
+				const auto x = m.stepX(s);
+				if(picked)
 				{
-					_g.setColour(rgb(g_tabOn));
-					_g.fillRoundedRectangle(r, 3.0f);
+					_g.setColour(juce::Colours::white.withAlpha(0.06f));
+					_g.fillRect(x + 1.0f, lt + 1.0f, sw - 2.0f, lh - 2.0f);
 				}
-				text(_g, m.pageName(p), r, 13.0f, rgb(p == m.page() ? g_bright : g_label), juce::Justification::centred);
+				const auto l = trig ? m.lock(t, s, p) : std::nullopt;
+				const auto v = l ? static_cast<int>(*l) : base;
+				if(v < 0)
+				{
+					lastY = -1.0f;
+					continue;
+				}
+				const auto y = m.laneValueY(lt, v);
+				const auto hot = trig && hover.kind == HitKind::Lane && hover.track == t && hover.param == p
+					&& hover.step == s;
+				// The step into and out of a lock.
+				if(lastY >= 0.0f && std::abs(lastY - y) > 0.5f)
+				{
+					_g.setColour(colour.withAlpha(0.5f));
+					_g.fillRect(x - 0.5f, std::min(lastY, y), 1.0f, std::abs(lastY - y));
+				}
+				lastY = y;
+				const auto thickness = hot ? 2.5f : l || picked ? 1.75f : 1.25f;
+				if(picked)
+					_g.setColour(rgb(l ? g_white : g_label));
+				else
+					_g.setColour(l ? colour : rgb(g_grey, 0.4f));
+				_g.fillRect(x, y - thickness / 2, sw, thickness);
+				if((roomy && l) || picked || hot)
+				{
+					const auto low = v >= 64;
+					const auto span = valueSpan(s, v);
+					auto& right = lastRight[low ? 1 : 0];
+					const auto clear = span.getStart() >= right + gap
+						&& (hotValue < 0 || (hotValue >= 64) != low
+							|| span.getEnd() + gap <= hotSpan.getStart() || span.getStart() >= hotSpan.getEnd() + gap);
+					if(hot || clear)
+					{
+						const auto baseline = low ? lt + lh - Model::g_laneMargin : lt + 10.0f;
+						const auto c = picked || hot ? rgb(l ? g_white : g_label) : colour.withAlpha(0.85f);
+						textAt(_g, m.valueText(p, v), x + sw / 2, baseline, 9.5f, c, Align::Centre);
+						right = span.getEnd();
+					}
+				}
 			}
 		}
+	}
 
-		const auto groups = m.groups();
-		for(size_t g = 0; g < groups.size(); ++g)
+	void SequencerView::paintNotes(juce::Graphics& _g) const
+	{
+		// The MM's notes lane, a piano roll as in Live: a row per note, the black keys' darker, a firmer line under each
+		// C; a keyboard at its start with the Cs named; each trig's note across its step in the track's colour.
+		constexpr float keyboard = 18.0f;
+		const auto& m = m_model;
+		const auto x0 = Model::g_gutter;
+		const auto x1 = Model::g_gutter + m.stepsWidth();
+		const auto& hover = m.hover();
+		const auto black = [](const int _note)
 		{
-			const auto y = m.groupTop(static_cast<int>(g));
-			if(g > 0)
+			const auto k = _note % 12;
+			return k == 1 || k == 3 || k == 6 || k == 8 || k == 10;
+		};
+		for(const auto& item : m.items())
+		{
+			if(item.param != Model::g_notes)
+				continue;
+			const auto t = item.track;
+			const auto top = item.y - m.scroll();
+			if(top > m.height() || top + item.h < m.rowsTop())
+				continue;
+			const auto colour = rgb(m.trackColour(t));
+			const auto silent = m.silent(t);
+			// The keyboard: white keys under all, a line where two white keys meet, black keys over them.
+			const auto kx = x0 - keyboard - 2.0f;
+			const auto ky = m.noteY(t, m.noteHigh(t));
+			_g.setColour(rgb(0x7d838c));
+			_g.fillRect(kx, ky, keyboard, m.noteY(t, m.noteLow(t)) + Model::g_semitone - ky);
+			for(int n = m.noteLow(t); n <= m.noteHigh(t); ++n)
 			{
-				_g.setColour(rgb(g_rule));
-				_g.fillRect(x0 + 16, y - Model::g_groupGap / 2 - 0.5f, Model::g_number * 4, 1.0f);
+				const auto y = m.noteY(t, n);
+				if(black(n))
+				{
+					_g.setColour(juce::Colours::black.withAlpha(0.22f));
+					_g.fillRect(x0, y, x1 - x0, Model::g_semitone);
+					_g.setColour(rgb(0x1b1d21));
+					_g.fillRect(kx, y, keyboard * 0.6f, Model::g_semitone);
+				}
+				if(n % 12 == 0 || n % 12 == 5)
+				{
+					_g.setColour(rgb(0x1b1d21));
+					_g.fillRect(kx, y + Model::g_semitone - 0.5f, keyboard, 1.0f);
+				}
+				if(n % 12 == 0)
+				{
+					_g.setColour(juce::Colours::black.withAlpha(0.45f));
+					_g.fillRect(x0, y + Model::g_semitone - 0.5f, x1 - x0, 1.0f);
+					textAt(_g, Model::noteName(n), kx - 5.0f, y + Model::g_semitone / 2 + 3.3f, 9.5f, rgb(g_label),
+						Align::Right);
+				}
 			}
-			text(_g, groups[g].name, {x0 + 16, y, 200, Model::g_groupHeader}, 10.5f, rgb(g_dim));
-			for(int p = groups[g].first; p < groups[g].first + 8; ++p)
+
+			const auto hotStep = hover.kind == HitKind::Note && hover.track == t ? hover.step : -1;
+			int pickedLo = 128, pickedHi = -1;
+			for(int s = 0; s < m.steps(); ++s)
 			{
-				const auto r = m.number(p);
+				const auto r = m.noteRect(t, s);
 				if(r.empty())
 					continue;
-				text(_g, m.numberLabel(p), {r.x, r.y, r.w - 6, 14}, 10.5f, rgb(g_caption));
-				juce::Colour colour = rgb(g_faint);
-				switch(m.valueState(p))
+				const auto n = m.note(t, s);
+				const auto picked = m.isPicked(t, s);
+				const auto hot = s == hotStep && hover.param == n;
+				if(picked)
 				{
-				case Model::ValueState::Base:		colour = rgb(g_bright); break;
-				case Model::ValueState::Unlocked:	colour = rgb(0x7c838d); break;
-				case Model::ValueState::SomeLocked:	colour = accent.withAlpha(0.66f); break;
-				case Model::ValueState::Locked:		colour = accent; break;
-				case Model::ValueState::Unknown:	break;
+					pickedLo = std::min(pickedLo, n);
+					pickedHi = std::max(pickedHi, n);
 				}
-				text(_g, m.valueRangeText(p), {r.x, r.y + 14, r.w - 4, 22}, 17.0f, colour);
+				auto c = picked ? rgb(g_white) : hot ? colour.brighter(0.3f) : colour;
+				if(silent)
+					c = c.withMultipliedAlpha(0.45f);
+				_g.setColour(c);
+				_g.fillRoundedRectangle(rect(r), 1.5f);
+			}
+
+			// At the lane's end: the note under the pointer, or the selected notes'.
+			std::string label;
+			if(hotStep >= 0 && m.note(t, hotStep) == hover.param)
+				label = Model::noteName(hover.param);
+			else if(pickedHi >= 0)
+				label = pickedLo == pickedHi ? Model::noteName(pickedLo)
+					: Model::noteName(pickedLo) + "\xe2\x80\x93" + Model::noteName(pickedHi);
+			if(!label.empty())
+				textAt(_g, label, x1 + 8.0f, top + 13.0f, 10.0f, rgb(pickedHi >= 0 ? g_white : g_soft));
+		}
+	}
+
+	void SequencerView::paintSliders(juce::Graphics& _g) const
+	{
+		const auto& m = m_model;
+		const auto& hover = m.hover();
+		for(int t = 0; t < m.tracks(); ++t)
+		{
+			if(m.rowTop(t) > m.height() || m.trackBottom(t) < m.rowsTop())
+				continue;
+			// A slider lights with every one an edit from the one under the pointer would move.
+			const auto hot = [&](const int _param) { return hover.kind == HitKind::Slider && m.lit(t, _param); };
+
+			// Each lane's slider, at its end.
+			const auto& lanes = m.lanes(t);
+			for(size_t i = 0; i < lanes.size(); ++i)
+				paintSlider(_g, m.sliderRect(t, static_cast<int>(i)), t, lanes[i], hot(lanes[i]));
+
+			// Its pages, in the column on the right.
+			for(const auto& page : m.pages(t))
+			{
+				_g.setColour(juce::Colours::white.withAlpha(0.035f));
+				_g.fillRoundedRectangle(rect(page.panel), 5.0f);
+				for(const auto& k : page.sliders)
+					paintSlider(_g, k.rect, t, k.param, hot(k.param));
+			}
+		}
+	}
+
+	void SequencerView::paintSlider(juce::Graphics& _g, const Model::Rect& _r, const int _track, const int _param,
+		const bool _hot) const
+	{
+		// A slider after Dear ImGui's: a flat well filled from its start (from its middle for bipolar values) to the
+		// value, the parameter's name at its left and the value at its right. Over selected trigs it shows their
+		// values, filled from the lowest to the highest where they differ, in the track's colour where one is locked.
+		const auto& m = m_model;
+		const auto r = rect(_r);
+		const auto st = m.sliderState(_track, _param);
+		constexpr auto radius = 2.5f;
+		_g.setColour(rgb(_hot ? g_sliderWellHot : g_sliderWell));
+		_g.fillRoundedRectangle(r, radius);
+		const auto xOf = [&](const int _value)
+		{
+			return r.getX() + r.getWidth() * static_cast<float>(_value) / Model::g_maxValue;
+		};
+		if(m.bipolar(_param))
+		{
+			_g.setColour(rgb(g_sliderFill));
+			_g.fillRect(xOf(64) - 0.5f, r.getY(), 1.0f, r.getHeight());
+		}
+		if(st.lo >= 0)
+		{
+			auto from = xOf(st.lo);
+			auto to = xOf(st.hi);
+			if(st.lo == st.hi)
+			{
+				const auto zero = m.bipolar(_param) ? xOf(64) : r.getX();
+				from = std::min(zero, to);
+				to = std::max(zero, to);
+			}
+			// A value at the start, or at the middle, still shows as a hairline.
+			if(to - from < 1.5f)
+			{
+				from = std::clamp(from - 0.75f, r.getX(), r.getRight() - 1.5f);
+				to = from + 1.5f;
+			}
+			juce::Graphics::ScopedSaveState state(_g);
+			juce::Path well;
+			well.addRoundedRectangle(r, radius);
+			_g.reduceClipRegion(well);
+			const auto colour = rgb(m.trackColour(_track));
+			_g.setColour(st.selected ? (st.locked ? colour.withAlpha(0.62f) : rgb(g_grey, 0.4f))
+				: rgb(_hot ? g_sliderFillHot : g_sliderFill));
+			_g.fillRect(juce::Rectangle<float>::leftTopRightBottom(from, r.getY(), to, r.getBottom()));
+		}
+
+		// The value, then the name in the room left; a long name gets a smaller size, then an ellipsis.
+		constexpr auto size = 9.5f;
+		const auto value = st.lo >= 0 ? m.rangeText(_param, st.lo, st.hi) : std::string();
+		const auto inner = r.reduced(4.0f, 0.0f);
+		text(_g, value, inner, size, rgb(st.selected && !st.locked ? g_soft : g_bright), juce::Justification::centredRight);
+		const auto name = utf8(m.label(_track, _param));
+		const auto room = inner.getWidth() - juce::Font(size).getStringWidthFloat(utf8(value)) - 4.0f;
+		auto nameSize = size;
+		while(nameSize > 7.5f && juce::Font(nameSize).getStringWidthFloat(name) > room)
+			nameSize -= 0.5f;
+		const auto lit = m.lit(_track, _param) || m.menuLit(_track);
+		text(_g, m.label(_track, _param), inner.withWidth(std::max(0.0f, room)), nameSize,
+			rgb(lit || _hot ? g_bright : g_label));
+	}
+
+	void SequencerView::paintOpenButton(juce::Graphics& _g) const
+	{
+		if(!m_openCanvas)
+			return;
+		const auto size = m_openCanvas->GetBox().GetSize(Rml::BoxArea::Content);
+		if(size.x <= 0)
+			return;
+		juce::Graphics::ScopedSaveState state(_g);
+		_g.addTransform(juce::AffineTransform::scale(size.x / 60.0f));
+		const juce::Rectangle<float> r(0.0f, 0.0f, 60.0f, 22.0f);
+		_g.setColour(rgb(m_openHot ? g_tabOn : g_button));
+		_g.fillRoundedRectangle(r, 4.0f);
+		text(_g, "Pattern", r, 12.5f, rgb(g_bright), juce::Justification::centred);
+	}
+
+	void SequencerView::showOpenButton(const bool _show)
+	{
+		if(!m_openButton || _show == m_openShown)
+			return;
+		m_openShown = _show;
+		m_openHot = false;
+		if(_show)
+			m_openButton->RemoveProperty(Rml::PropertyId::Display);
+		else
+			m_openButton->SetProperty(Rml::PropertyId::Display, Rml::Style::Display::None);
+		if(m_openCanvas)
+			m_openCanvas->repaint();
+	}
+
+	void SequencerView::paintMenu(juce::Graphics& _g) const
+	{
+		const auto& m = m_model;
+		if(!m.menuOpen())
+			return;
+		const auto r = rect(m.menuRect());
+		juce::DropShadow(juce::Colours::black.withAlpha(0.5f), 28, {0, 10}).drawForRectangle(_g, r.toNearestInt());
+		_g.setColour(rgb(g_menu));
+		_g.fillRoundedRectangle(r, 6.0f);
+		_g.setColour(rgb(g_menuEdge));
+		_g.drawRoundedRectangle(r.reduced(0.5f), 6.0f, 1.0f);
+		textAt(_g, m.menuTitle(), r.getX() + Model::g_menuPad + 6.0f, r.getY() + Model::g_menuPad + 14.0f, 12.0f,
+			rgb(g_bright));
+
+		const auto& hover = m.hover();
+		const auto colour = rgb(m.trackColour(m.menuTrack()));
+		const auto rowHot = [&](const int _param)
+		{
+			return hover.kind == HitKind::MenuToggle && hover.param == _param;
+		};
+		// A row toggles as a whole; its icon on the right shows whether the lane is shown.
+		const auto toggle = [&](const Model::Rect& _row, const bool _on, const bool _hot)
+		{
+			if(_hot)
+			{
+				_g.setColour(rgb(g_menuHover));
+				_g.fillRoundedRectangle(rect(_row), 3.0f);
+			}
+			const Model::Rect r{_row.right() - 2.0f - 22.0f, _row.y + 1.0f, 22.0f, _row.h - 2.0f};
+			if(_on)
+			{
+				_g.setColour(rgb(g_toggleOn));
+				_g.fillRoundedRectangle(rect(r), 3.0f);
+			}
+			_g.setColour(rgb(_on || _hot ? g_bright : g_faint));
+			laneIcon(_g, r.x + (r.w - 12.0f) / 2, r.y + (r.h - 12.0f) / 2);
+		};
+
+		const auto groups = m.groups();
+		for(const auto& column : m.menuColumns())
+		{
+			const auto& h = column.heading;
+			textAt(_g, groups[static_cast<size_t>(column.group)].name, h.row.x + 6.0f, h.row.y + 14.0f, 10.5f,
+				rgb(g_caption));
+			for(const auto& item : column.items)
+			{
+				const auto hot = rowHot(item.param);
+				const auto on = m.menuShows(item.param);
+				toggle(item.row, on, hot);
+				if(m.hasLocks(m.menuTrack(), item.param))
+				{
+					_g.setColour(colour);
+					circle(_g, item.row.x + 8.5f, item.row.y + item.row.h / 2, 2.5f);
+				}
+				// Long names stop short of the toggle.
+				auto label = utf8(m.label(m.menuTrack(), item.param));
+				const juce::Font font(12.0f);
+				const auto ellipsis = juce::String::fromUTF8("\xe2\x80\xa6");
+				const auto room = item.row.w - 17.0f - 30.0f;
+				if(font.getStringWidthFloat(label) > room)
+				{
+					while(label.isNotEmpty() && font.getStringWidthFloat(label + ellipsis) > room)
+						label = label.dropLastCharacters(1);
+					label += ellipsis;
+				}
+				textAt(_g, label.toStdString(), item.row.x + 17.0f, item.row.y + 14.0f, 12.0f,
+					rgb(hot ? g_bright : on ? g_text : g_label));
 			}
 		}
 	}
@@ -529,31 +1068,45 @@ namespace mdJucePlugin
 		return true;
 	}
 
-	void SequencerView::setHover(const int _lane, const int _step)
+	void SequencerView::setHover(const Model::Hit& _hit)
 	{
-		if(_lane == m_hoverLane && _step == m_hoverStep)
+		if(_hit == m_model.hover())
 			return;
-		m_hoverLane = _lane;
-		m_hoverStep = _step;
+		m_model.setHover(_hit);
 		repaint();
 	}
 
 	void SequencerView::onMouseMove(const Rml::Event& _event)
 	{
-		// A drag keeps the segment it took hold of.
+		// A drag keeps what it took hold of.
 		float x, y;
 		if(m_gesture != Gesture::None || !pointerToBoard(_event, x, y))
 			return;
-		const auto hit = m_model.hitTest(x, y);
-		if(hit.kind == Model::HitKind::Lane && m_model.trig(m_model.selectedTrack(), hit.step))
-			setHover(hit.lane, hit.step);
-		else
-			setHover(-1, -1);
+		auto hit = m_model.hitTest(x, y);
+		if(hit.kind == HitKind::MenuOutside)
+			hit = {};
+		setHover(hit);
+	}
+
+	void SequencerView::onScroll(Rml::Event& _event)
+	{
+		if(!m_canvas || m_model.menuOpen() || m_gesture != Gesture::None || m_model.maxScroll() <= 0)
+			return;
+		const auto size = m_canvas->GetBox().GetSize(Rml::BoxArea::Content);
+		if(size.x <= 0)
+			return;
+		const auto dy = juceRmlUi::helper::getMouseWheelDelta(_event).y * g_wheelUnit * m_model.width() / size.x;
+		m_model.scrollBy(dy);
+		_event.StopPropagation();
+		float x, y;
+		if(pointerToBoard(_event, x, y))
+			m_model.setHover(m_model.hitTest(x, y));
+		repaint();
 	}
 
 	void SequencerView::onMouseDown(Rml::Event& _event)
 	{
-		onMouseUp();
+		onMouseUp(false);
 		if(juceRmlUi::helper::getMouseButton(_event) != juceRmlUi::MouseButton::Left
 			|| juceRmlUi::helper::isContextMenu(_event))
 			return;
@@ -562,111 +1115,132 @@ namespace mdJucePlugin
 			return;
 		const auto add = juceRmlUi::helper::getKeyModCtrl(_event) || juceRmlUi::helper::getKeyModCommand(_event);
 		const auto range = juceRmlUi::helper::getKeyModShift(_event);
+		const auto alt = juceRmlUi::helper::getKeyModAlt(_event);
 		const auto hit = m_model.hitTest(x, y);
 		m_downX = x;
 		m_downY = y;
 		m_moved = false;
+		m_downHit = hit;
+		m_downAdd = add;
+		m_downRange = range;
 
 		switch(hit.kind)
 		{
-		case Model::HitKind::PlayButton:
+		case HitKind::MenuOutside:
+			m_model.closeMenu();
+			m_model.setHover({});
+			break;
+		case HitKind::MenuToggle:
+			m_model.chooseParam(hit.param);
+			break;
+		case HitKind::MenuInside:
+			break;
+		case HitKind::PlayButton:
 			m_transport = m_model.playStep() >= 0 ? md::PanelControl::Stop : md::PanelControl::Play;
 			m_gesture = Gesture::Transport;
 			if(m_press)
 				m_press(m_transport, true);
 			break;
-		case Model::HitKind::PanelButton:
+		case HitKind::PanelButton:
 			if(m_close)
 				m_close();
 			return;
-		case Model::HitKind::PageTab:
-			m_model.setPage(hit.page);
+		case HitKind::Fold:
+			m_model.toggleTrack(hit.track, alt);
 			break;
-		case Model::HitKind::Chip:
-			m_model.clearSelection();
+		case HitKind::Choice:
+			m_model.openMenu(hit.track, hit.bottom, true);
+			m_model.setHover({});
 			break;
-		case Model::HitKind::Number:
-			// The module edits the selected trigs' locks; the kit's own values are edited on the panel for now.
-			if(!m_model.selection().empty())
+		case HitKind::Name:
+			m_model.clickName(hit.track, add);
+			break;
+		case HitKind::Page:
+			m_model.togglePage(hit.track, hit.group);
+			break;
+		case HitKind::Mute:
+			m_model.clickMute(hit.track);
+			break;
+		case HitKind::Solo:
+			m_model.clickSolo(hit.track, add || range);
+			break;
+		case HitKind::Note:
+			if(m_model.note(hit.track, hit.step) != hit.param)
 			{
-				m_gesture = Gesture::Number;
-				beginEdit(hit.param, y);
+				// Off the notes: a click clears the selection, a drag sweeps.
+				m_gesture = Gesture::Sweep;
+				m_sweepBase = add || range ? m_model.picked() : std::vector<Model::Trig>{};
+				break;
 			}
+			// On a note: it joins the selection now, so a drag moves it with the rest.
+			m_clickOnUp = m_model.isPicked(hit.track, hit.step);
+			if(!m_clickOnUp)
+				m_model.clickCell(hit.track, hit.step, add, range);
+			m_noteMoves.clear();
+			for(const auto& p : m_model.picked())
+				if(const auto n = m_model.note(p.track, p.step); n >= 0)
+					m_noteMoves.push_back({p, n, n});
+			m_gesture = Gesture::Note;
+			m_model.setHover(hit);
 			break;
-		case Model::HitKind::Track:
-			m_model.selectTrack(hit.track);
-			break;
-		case Model::HitKind::Cell:
-		{
-			const auto keep = (add || range) && hit.track == m_model.selectedTrack() ? m_model.selection()
-				: std::vector<int>{};
-			if(m_model.trig(hit.track, hit.step))
-			{
-				m_model.clickTrig(hit.track, hit.step, add, range, false);
-				m_sweepAnchor = hit.step;
-			}
-			else
-			{
-				if(!add && !range)
-					m_model.selectTrack(hit.track);
-				m_sweepAnchor = -1;
-			}
+		case HitKind::Cell:
+			// A click acts when the button comes up; a drag first sweeps a rectangle.
 			m_gesture = Gesture::Sweep;
-			m_sweepTrack = hit.track;
-			m_sweepFrom = m_model.stepAt(x);
-			m_sweepKeep = keep;
+			m_sweepBase = add || range ? m_model.picked() : std::vector<Model::Trig>{};
 			break;
-		}
-		case Model::HitKind::Lane:
-		{
-			const auto track = m_model.selectedTrack();
-			if(!m_model.trig(track, hit.step))
-				return;
-			m_model.clickTrig(track, hit.step, add, range, true);
-			if(!add && !range)
-			{
-				m_gesture = Gesture::Lane;
-				m_editLane = hit.lane;
-				beginEdit(hit.param, y);
-				m_editOrigin = m_model.laneValueAt(hit.lane, y);
-				setHover(hit.lane, hit.step);
-			}
+		case HitKind::Slider:
+			m_gesture = Gesture::Slider;
+			beginEdit(hit.param, m_model.sliderPlan(hit.track, hit.param));
+			m_model.setHover(hit);
 			break;
-		}
-		case Model::HitKind::None:
+		case HitKind::Lane:
+			m_gesture = Gesture::Lane;
+			beginEdit(hit.param, m_model.lanePlan(hit.track, hit.step, hit.param));
+			m_model.setHover(hit);
+			break;
+		case HitKind::None:
 			return;
 		}
 		// Not stopped here: RmlUi looks for a double click only on a mousedown that went on propagating.
 		repaint();
 	}
 
-	void SequencerView::beginEdit(const int _param, const float _y)
+	void SequencerView::beginEdit(const int _param, std::vector<Model::PlanRow> _plan)
 	{
 		m_editParam = _param;
-		m_downY = _y;
-		m_editSteps = m_model.selection();
-		m_editStart.clear();
-		for(const auto s : m_editSteps)
-		{
-			const auto v = m_model.value(m_model.selectedTrack(), s, _param);
-			m_editStart.push_back(v < 0 ? 64 : v);
-		}
-		m_editSent = m_editStart;
+		m_plan = std::move(_plan);
+		m_sent.clear();
+		for(const auto& row : m_plan)
+			m_sent.push_back(row.kit >= 0 ? std::vector<int>{row.kit} : row.start);
 	}
 
 	void SequencerView::applyEdit(const int _delta)
 	{
-		const auto track = m_model.selectedTrack();
-		for(size_t k = 0; k < m_editSteps.size(); ++k)
+		for(size_t i = 0; i < m_plan.size(); ++i)
 		{
-			const auto v = std::clamp(m_editStart[k] + _delta, 0, static_cast<int>(Model::g_maxValue));
-			// A trig's first lock is sent even at its own value, so the lane shows it as locked.
-			if(v == m_editSent[k] && m_model.lock(track, m_editSteps[k], m_editParam))
-				continue;
-			if(const auto edit = m_model.lockEdit(track, m_editSteps[k], m_editParam, v))
+			const auto& row = m_plan[i];
+			auto& sent = m_sent[i];
+			if(row.kit >= 0)
 			{
-				submit(*edit);
-				m_editSent[k] = v;
+				const auto v = std::clamp(row.kit + _delta, 0, static_cast<int>(Model::g_maxValue));
+				if(v != sent[0] && m_setKit)
+				{
+					m_setKit(row.track, m_editParam, v);
+					sent[0] = v;
+				}
+				continue;
+			}
+			for(size_t k = 0; k < row.steps.size(); ++k)
+			{
+				const auto v = std::clamp(row.start[k] + _delta, 0, static_cast<int>(Model::g_maxValue));
+				// A trig's first lock is sent even at its own value, so the lane shows it as locked.
+				if(v == sent[k] && m_model.lock(row.track, row.steps[k], m_editParam))
+					continue;
+				if(const auto edit = m_model.lockEdit(row.track, row.steps[k], m_editParam, v))
+				{
+					submit(*edit);
+					sent[k] = v;
+				}
 			}
 		}
 	}
@@ -677,30 +1251,57 @@ namespace mdJucePlugin
 		if(m_gesture == Gesture::None || !pointerToBoard(_event, x, y))
 			return;
 		_event.StopPropagation();
+		const auto fine = juceRmlUi::helper::getKeyModShift(_event);
 
 		switch(m_gesture)
 		{
 		case Gesture::Sweep:
-			if(!m_moved && std::abs(x - m_downX) < 3.0f)
+			if(!m_moved && std::hypot(x - m_downX, y - m_downY) < 4.0f)
 				return;
 			m_moved = true;
-			m_model.sweep(m_sweepTrack, m_sweepFrom, m_model.stepAt(x), m_sweepKeep, m_sweepAnchor);
+			m_model.sweep({m_downX, m_downY, x, y}, m_sweepBase, m_downAdd);
 			repaint();
 			break;
-		case Gesture::Lane:
-			if(!m_moved && std::abs(y - m_downY) < 2.0f)
-				return;
-			m_moved = true;
-			applyEdit(m_model.laneValueAt(m_editLane, y) - m_editOrigin);
-			break;
-		case Gesture::Number:
+		case Gesture::Slider:
 		{
-			const auto fine = juceRmlUi::helper::getKeyModShift(_event);
-			const auto delta = (m_downY - y) / (fine ? 8.0f : 2.0f);
-			if(!m_moved && std::abs(delta) < 1.0f)
+			// Across, the slider's width is the whole range.
+			const auto delta = (x - m_downX) / Model::g_sliderWidth * Model::g_maxValue / (fine ? 4.0f : 1.0f);
+			if(!m_moved && std::abs(x - m_downX) < 2.0f)
 				return;
 			m_moved = true;
 			applyEdit(static_cast<int>(std::lround(delta)));
+			break;
+		}
+		case Gesture::Lane:
+		{
+			const auto delta = (m_downY - y) / m_model.laneTravel() * Model::g_maxValue / (fine ? 4.0f : 1.0f);
+			if(!m_moved && std::abs(m_downY - y) < 2.0f)
+				return;
+			m_moved = true;
+			applyEdit(static_cast<int>(std::lround(delta)));
+			break;
+		}
+		case Gesture::Note:
+		{
+			if(!m_moved && std::abs(m_downY - y) < 2.0f)
+				return;
+			m_moved = true;
+			const auto delta = static_cast<int>(std::lround((m_downY - y) / Model::g_semitone));
+			for(auto& move : m_noteMoves)
+			{
+				const auto n = std::clamp(move.start + delta, 0, 127);
+				if(n == move.sent)
+					continue;
+				submit(m_model.noteEdit(move.trig.track, move.trig.step, n));
+				move.sent = n;
+			}
+			if(m_downHit.kind == HitKind::Note)
+			{
+				auto hot = m_downHit;
+				hot.param = std::clamp(m_model.note(hot.track, hot.step) >= 0 ? m_downHit.param + delta : hot.param, 0, 127);
+				m_model.setHover(hot);
+			}
+			repaint();
 			break;
 		}
 		case Gesture::Transport:
@@ -709,18 +1310,46 @@ namespace mdJucePlugin
 		}
 	}
 
-	void SequencerView::onMouseUp()
+	void SequencerView::onMouseUp(const bool _commit)
 	{
-		if(m_gesture == Gesture::Lane)
-			setHover(-1, -1);
-		if(m_gesture == Gesture::Transport && m_press)
-			m_press(m_transport, false);
-		if(m_gesture == Gesture::Sweep && m_model.band())
-		{
-			m_model.endSweep();
-			repaint();
-		}
+		const auto gesture = m_gesture;
 		m_gesture = Gesture::None;
+		switch(gesture)
+		{
+		case Gesture::Transport:
+			if(m_press)
+				m_press(m_transport, false);
+			break;
+		case Gesture::Sweep:
+			if(m_moved)
+				m_model.endSweep();
+			else if(_commit && m_downHit.kind == HitKind::Note)
+			{
+				if(!m_downAdd && !m_downRange)
+					m_model.clearSelection();
+			}
+			else if(_commit)
+				m_model.clickCell(m_downHit.track, m_downHit.step, m_downAdd, m_downRange);
+			repaint();
+			break;
+		case Gesture::Note:
+			if(!m_moved && _commit && m_clickOnUp)
+				m_model.clickCell(m_downHit.track, m_downHit.step, m_downAdd, m_downRange);
+			m_noteMoves.clear();
+			m_clickOnUp = false;
+			m_model.setHover({});
+			repaint();
+			break;
+		case Gesture::Slider:
+		case Gesture::Lane:
+			m_plan.clear();
+			m_sent.clear();
+			m_model.setHover({});
+			repaint();
+			break;
+		case Gesture::None:
+			break;
+		}
 	}
 
 	void SequencerView::onDoubleClick(Rml::Event& _event)
@@ -729,32 +1358,40 @@ namespace mdJucePlugin
 		if(!pointerToBoard(_event, x, y))
 			return;
 		const auto hit = m_model.hitTest(x, y);
-		const auto track = m_model.selectedTrack();
 		switch(hit.kind)
 		{
-		case Model::HitKind::Cell:
+		case HitKind::Cell:
 			// Adds a trig, or takes one away.
 			submit(m_model.trigEdit(hit.track, hit.step, !m_model.trig(hit.track, hit.step)));
 			break;
-		case Model::HitKind::Lane:
-		{
-			// Clears the lock, on all the selected trigs if this is one of them.
-			if(!m_model.trig(track, hit.step))
-				return;
-			const auto steps = m_model.isSelected(hit.step) ? m_model.selection() : std::vector<int>{hit.step};
-			for(const auto s : steps)
-				if(const auto edit = m_model.unlockEdit(track, s, hit.param))
+		case HitKind::Note:
+			// On a note, takes its trig away; elsewhere, puts the step's note there, with a trig if it has none.
+			if(m_model.note(hit.track, hit.step) == hit.param)
+				submit(m_model.trigEdit(hit.track, hit.step, false));
+			else
+				submit(m_model.noteEdit(hit.track, hit.step, hit.param));
+			break;
+		case HitKind::Lane:
+			// Clears the lock on the trigs a drag here would move.
+			for(const auto& t : m_model.lanePairs(hit.track, hit.step, hit.param))
+				if(const auto edit = m_model.unlockEdit(t.track, t.step, hit.param))
 					submit(*edit);
 			break;
-		}
-		case Model::HitKind::Number:
-			for(const auto s : m_model.selection())
-				if(const auto edit = m_model.unlockEdit(track, s, hit.param))
+		case HitKind::Slider:
+			// Clears the lock on the selected trigs of each track the slider reaches.
+			for(const auto& t : m_model.sliderUnlocks(hit.track, hit.param))
+				if(const auto edit = m_model.unlockEdit(t.track, t.step, hit.param))
 					submit(*edit);
 			break;
 		default:
 			return;
 		}
+		// The button coming up ends the double click, not a click of its own.
+		m_gesture = Gesture::None;
+		m_plan.clear();
+		m_sent.clear();
+		m_noteMoves.clear();
+		m_clickOnUp = false;
 		_event.StopPropagation();
 	}
 

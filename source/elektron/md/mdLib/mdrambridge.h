@@ -57,6 +57,9 @@ namespace md
 		uint32_t workingKit, kitName, kitNameBytes;	// the kit the sequencer plays with
 		uint32_t kitParams, kitParamStride, kitParamCount;	// parameter p of track t at kitParams + t * stride + p
 		uint32_t kitMachines, kitMachineBytes;	// big-endian machine id per track
+		// The track mutes, global as on the machine: the MD's are a big-endian 16-bit mask, bit t for track t; the MM's
+		// a byte per track, muteStride apart, nonzero for muted.
+		uint32_t mutes, muteStride;
 	};
 
 	struct RamPlayState
@@ -93,6 +96,7 @@ namespace md
 		std::array<RamLockRow, 64> rows{};	// in the firmware's order
 		int rowCount = 0;
 		RamKitView kit;
+		uint16_t mutes = 0;	// the machine's track mutes, bit t for track t: global, not the pattern's
 		uint32_t block = 0;
 	};
 
@@ -143,6 +147,7 @@ namespace md
 		RamPlayState readPlay(RamBridgeMemory& _mem) const;
 		void readPattern(RamBridgeMemory& _mem, int _pattern, RamPatternView& _out) const;
 		void readKit(RamBridgeMemory& _mem, RamKitView& _out) const;
+		uint16_t readMutes(RamBridgeMemory& _mem) const;
 		RamEditResult setTrig(RamBridgeMemory& _mem, int _pattern, int _track, int _step, bool _on, uint8_t _note = 0x30);
 		RamEditResult setLock(RamBridgeMemory& _mem, int _pattern, int _track, int _param, int _step, uint8_t _value);
 		RamEditResult clearLock(RamBridgeMemory& _mem, int _pattern, int _track, int _param, int _step);

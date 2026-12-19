@@ -495,6 +495,21 @@ namespace mdJucePlugin
 			? nullptr : &m_automationSlots[found->second];
 	}
 
+	bool Controller::sendTrackMute(const int _track, const bool _muted)
+	{
+		// The MD takes CC 12 to 15 on the channel of each four tracks, the MM CC 3 on each track's own channel.
+		const auto base = getAutomationBaseChannel();
+		const auto md = m_model == md::MachineModel::Machinedrum;
+		if(base > 15 || _track < 0 || _track >= (md ? 16 : 6))
+			return false;
+		const auto channel = base + (md ? _track / 4 : _track);
+		if(channel > 15)
+			return false;
+		sendMidiEvent(static_cast<uint8_t>(0xb0 | channel), static_cast<uint8_t>(md ? 12 + _track % 4 : 3),
+			_muted ? 127 : 0);
+		return true;
+	}
+
 	int Controller::getLastFirmwareKitValue(
 		const pluginLib::Parameter& _parameter) const
 	{

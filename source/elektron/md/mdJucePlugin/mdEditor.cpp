@@ -375,7 +375,53 @@ namespace mdJucePlugin
 			[this]
 			{
 				setSequencerViewOpen(false);
+			},
+			[this]
+			{
+				setSequencerViewOpen(true);
+			},
+			[this](const int _track, const int _param, const int _value)
+			{
+				// Through the plugin's parameter, as a knob turned on the panel: the firmware takes it as such, and the
+				// host's automation follows.
+				const auto& descriptions = m_controller.getParameterDescriptions().getDescriptions();
+				for(uint32_t i = 0; i < descriptions.size(); ++i)
+				{
+					const auto& d = descriptions[i];
+					if(d.page != _param / 8 || d.index != _param % 8)
+						continue;
+					if(auto* p = m_controller.getParameter(i, static_cast<uint8_t>(_track)))
+						p->setUnnormalizedValueNotifyingHost(_value, pluginLib::Parameter::Origin::Ui);
+					return;
+				}
+			},
+			[this](const int _track, const bool _muted)
+			{
+				return m_controller.sendTrackMute(_track, _muted);
 			});
+		// A board opened again in the same session shows what it showed.
+		auto& processor = dynamic_cast<AudioPluginAudioProcessor&>(getProcessor());
+		m_boardTracksLoads = processor.boardTracksLoads();
+		m_sequencerView->loadTracks(processor.getBoardTracks());
+		m_boardTracksRevision = m_sequencerView->tracksRevision();
+	}
+
+	void Editor::serviceBoardTracks()
+	{
+		if(!m_sequencerView)
+			return;
+		auto& processor = dynamic_cast<AudioPluginAudioProcessor&>(getProcessor());
+		if(const auto loads = processor.boardTracksLoads(); loads != m_boardTracksLoads)
+		{
+			m_boardTracksLoads = loads;
+			m_sequencerView->loadTracks(processor.getBoardTracks());
+			m_boardTracksRevision = m_sequencerView->tracksRevision();
+		}
+		else if(m_sequencerView->tracksRevision() != m_boardTracksRevision)
+		{
+			m_boardTracksRevision = m_sequencerView->tracksRevision();
+			processor.setBoardTracks(m_sequencerView->saveTracks());
+		}
 	}
 
 	bool Editor::isSequencerViewAvailable() const
@@ -2949,12 +2995,16 @@ namespace mdJucePlugin
 			m_lcdInteractionInputChanged = true;
 		serviceUserSysexProgress();
 		serviceSysexDumpExport();
-		if(m_sequencerView && (m_sequencerView->isOpen()
-			|| getProcessor().getConfig().getBoolValue("sequencerViewOpen", false)))
+		serviceBoardTracks();
+		// Closed, the board only shows the panel's button to it once the bridge runs, so the bridge, read under the
+		// device lock, is looked at twice a second.
+		const auto boardWanted = getProcessor().getConfig().getBoolValue("sequencerViewOpen", false);
+		if(m_sequencerView && (m_sequencerView->isOpen() || boardWanted || nowMilliseconds >= m_boardCheckAt))
 		{
+			m_boardCheckAt = nowMilliseconds + 500.0;
 			// Open a board left open last time once the bridge runs on its firmware.
 			const auto bridge = getRamBridge();
-			if(!m_sequencerView->isOpen() && bridge && bridge->isAvailable())
+			if(!m_sequencerView->isOpen() && boardWanted && bridge && bridge->isAvailable())
 				m_sequencerView->setOpen(true);
 			m_sequencerView->tick(bridge, nowMilliseconds);
 		}

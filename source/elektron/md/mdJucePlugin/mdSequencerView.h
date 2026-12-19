@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "mdSequencerModel.h"
@@ -11,6 +12,7 @@
 
 namespace juce
 {
+	class Colour;
 	class Graphics;
 	class Image;
 }
@@ -30,7 +32,9 @@ namespace mdJucePlugin
 {
 	// The pattern board. The editor adds it to any skin's document, over the hardware panel and the same size, so
 	// switching between the two keeps the window as it is. It reads the pattern being played through md::RamBridge
-	// and sends edits back through its queue, so they land between machine slices on the audio thread.
+	// and sends lock and trig edits back through its queue, so they land between machine slices on the audio thread.
+	// Kit values go through the plugin's parameters instead, as a knob turned on the machine would, so the host's
+	// automation follows them.
 	class SequencerView
 	{
 		friend struct SequencerViewTestAccess;
@@ -39,29 +43,49 @@ namespace mdJucePlugin
 		// A panel key held down (_down true) or let go; the board's play button stands for Play and Stop.
 		using Press = std::function<void(md::PanelControl, bool _down)>;
 		using Close = std::function<void()>;
+		using Open = std::function<void()>;	// from the panel's button to the board
+		// A track's kit value for a lock parameter number.
+		using SetKit = std::function<void(int _track, int _param, int _value)>;
+		// Mutes or unmutes a track on the machine; false if it cannot yet.
+		using SetMute = std::function<bool(int _track, bool _muted)>;
 
-		SequencerView(md::MachineModel _model, Rml::Element& _body, Press _press, Close _close);
+		SequencerView(md::MachineModel _model, Rml::Element& _body, Press _press, Close _close, Open _open,
+			SetKit _setKit, SetMute _setMute);
 		~SequencerView();
 
 		bool isOpen() const { return m_open; }
 		void setOpen(bool _open);
 
-		// Presentation timer: the bridge, re-read under the device lock each tick, may be null.
+		// Presentation timer: the bridge, re-read under the device lock each tick, may be null. While the board is
+		// closed it only shows the panel's button to it, once the bridge runs.
 		void tick(const std::shared_ptr<md::RamBridge>& _bridge, double _nowMilliseconds);
+
+		// Which tracks are open and what each shows, for the plugin's state.
+		std::string saveTracks() const { return m_model.saveTracks(); }
+		void loadTracks(const std::string& _text);
+		uint32_t tracksRevision() const { return m_model.tracksRevision(); }
 
 	private:
 		void paint(const juce::Image& _image, juce::Graphics& _g);
 		void paintTopBar(juce::Graphics& _g) const;
-		void paintTimeline(juce::Graphics& _g) const;
-		void paintModule(juce::Graphics& _g) const;
+		void paintRuler(juce::Graphics& _g) const;
+		void paintRows(juce::Graphics& _g) const;
+		void paintLanes(juce::Graphics& _g) const;
+		void paintNotes(juce::Graphics& _g) const;
+		void paintSliders(juce::Graphics& _g) const;
+		void paintSlider(juce::Graphics& _g, const SequencerModel::Rect& _r, int _track, int _param, bool _hot) const;
+		void paintOpenButton(juce::Graphics& _g) const;
+		void showOpenButton(bool _show);
+		void paintMenu(juce::Graphics& _g) const;
 		bool pointerToBoard(const Rml::Event& _event, float& _x, float& _y) const;
 		void onMouseDown(Rml::Event& _event);
 		void onDrag(Rml::Event& _event);
-		void onMouseUp();
+		void onMouseUp(bool _commit);
 		void onDoubleClick(Rml::Event& _event);
 		void onMouseMove(const Rml::Event& _event);
-		void setHover(int _lane, int _step);
-		void beginEdit(int _param, float _y);
+		void onScroll(Rml::Event& _event);
+		void setHover(const SequencerModel::Hit& _hit);
+		void beginEdit(int _param, std::vector<SequencerModel::PlanRow> _plan);
 		void applyEdit(int _delta);
 		void submit(const md::RamEdit& _edit);
 		void repaint();
@@ -70,17 +94,25 @@ namespace mdJucePlugin
 		{
 			None,
 			Transport,	// the play button is held
-			Sweep,		// a band over a track picks trigs
-			Lane,		// a lock lane: the trig taken hold of moves with the pointer, and the other selected ones as much
-			Number		// a module value: the selected trigs move by the drag
+			Sweep,		// on a step: a click, or a drag that sweeps a rectangle of trigs
+			Lane,		// a lock lane: the trigs it moves follow the pointer
+			Slider,		// a slider: the selected trigs' locks on each track it reaches, or the kit's value
+			Note		// a note: the selected notes follow the pointer, a semitone at a time
 		};
 
 		Rml::Element& m_body;
 		SequencerModel m_model;
 		Press m_press;
 		Close m_close;
+		Open m_openBoard;
+		SetKit m_setKit;
+		SetMute m_setMute;
 		Rml::Element* m_board = nullptr;
 		juceRmlUi::ElemCanvas* m_canvas = nullptr;
+		Rml::Element* m_openButton = nullptr;	// on the panel
+		juceRmlUi::ElemCanvas* m_openCanvas = nullptr;
+		bool m_openShown = false;
+		bool m_openHot = false;
 		std::weak_ptr<md::RamBridge> m_bridge;
 		md::RamPatternView m_latest;
 		bool m_open = false;
@@ -93,17 +125,22 @@ namespace mdJucePlugin
 		float m_downX = 0;
 		float m_downY = 0;
 		bool m_moved = false;
-		int m_sweepTrack = -1;
-		float m_sweepFrom = 0;
-		std::vector<int> m_sweepKeep;
-		int m_sweepAnchor = -1;
+		SequencerModel::Hit m_downHit;
+		bool m_downAdd = false;
+		bool m_downRange = false;
+		std::vector<SequencerModel::Trig> m_sweepBase;
 		int m_editParam = -1;
-		int m_editLane = -1;
-		int m_editOrigin = 0;	// Lane: the lane's value at the pointer when the drag began
-		int m_hoverLane = -1;	// the lane segment under the pointer, or being dragged
-		int m_hoverStep = -1;
-		std::vector<int> m_editSteps;
-		std::vector<int> m_editStart;
-		std::vector<int> m_editSent;
+		std::vector<SequencerModel::PlanRow> m_plan;
+		std::vector<std::vector<int>> m_sent;	// per plan row: the last value sent per step, or the kit's
+		struct NoteMove
+		{
+			SequencerModel::Trig trig;
+			int start = 0;
+			int sent = 0;
+		};
+		std::vector<NoteMove> m_noteMoves;
+		bool m_clickOnUp = false;	// a note already selected: a click without a drag picks it alone
+		int m_commandedMutes = -1;	// the mutes last sent to the machine, or what it has when none are on the way
+		double m_mutesSentAt = 0;
 	};
 }

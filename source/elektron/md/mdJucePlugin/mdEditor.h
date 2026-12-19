@@ -85,6 +85,8 @@ namespace mdJucePlugin
 		uint8_t getMachineBaseChannel() const;
 		void applyPixelPerfectPanel();
 		void createSequencerView();
+		// Hands what the board's tracks show to the processor as it changes, and takes what a loaded project brings.
+		void serviceBoardTracks();
 		std::shared_ptr<md::RamBridge> getRamBridge() const;
 		void applyLcdInteraction();
 		void applyComputerKeyboard();
@@ -236,6 +238,9 @@ namespace mdJucePlugin
 		juceRmlUi::ElemCanvas* m_lcdCanvas = nullptr;
 		std::unique_ptr<PixelPerfectPanel> m_pixelPerfectPanel;
 		std::unique_ptr<SequencerView> m_sequencerView;
+		uint32_t m_boardTracksLoads = 0;
+		uint32_t m_boardTracksRevision = 0;
+		double m_boardCheckAt = 0;
 		md::FrontPanel m_frontPanelSnapshot;
 		bool m_frontPanelSnapshotValid = false;
 		bool m_lcdChanged = true;

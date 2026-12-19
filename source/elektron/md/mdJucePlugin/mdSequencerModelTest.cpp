@@ -1,7 +1,8 @@
-// mdJucePlugin::SequencerModel: the pattern board's geometry, hit testing, selection, module values and the edits it
-// builds, for both machines.
+// mdJucePlugin::SequencerModel: the pattern board's selection across tracks, open tracks and their layout, the menu that
+// chooses what they show, hit testing, values and the edits it plans, for both machines.
 #include "mdSequencerModel.h"
 
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -10,7 +11,7 @@ namespace
 {
 	using mdJucePlugin::SequencerModel;
 	using HitKind = SequencerModel::HitKind;
-	using ValueState = SequencerModel::ValueState;
+	using Trig = SequencerModel::Trig;
 
 	constexpr float g_width = 1100.0f;
 	constexpr float g_height = 570.0f;
@@ -49,131 +50,361 @@ namespace
 	void requireCells(const SequencerModel& _m, const std::string& _when)
 	{
 		for(int t = 0; t < _m.tracks(); ++t)
+		{
+			if(_m.rowTop(t) < _m.rowsTop() || _m.rowTop(t) + _m.rowHeight() > _m.height())
+				continue;
 			for(int s = 0; s < _m.steps(); ++s)
 			{
 				const auto hit = centreHit(_m, _m.cell(t, s));
 				require(hit.kind == HitKind::Cell && hit.track == t && hit.step == s,
 					"cell hit " + std::to_string(t) + "/" + std::to_string(s) + " " + _when);
 			}
+		}
 	}
 
-	void testMachinedrum()
+	std::vector<Trig> trigs(std::initializer_list<Trig> _t) { return _t; }
+
+	// Tracks 1 to 5: TRX-BD with locks on volume; three toms (TRX-XC, TRX-XT twice) with pitch locks; a hat.
+	md::RamPatternView busyView()
+	{
+		auto view = makeView(18, 32);	// B03
+		view.trigs[0] = 1ull << 0 | 1ull << 4 | 1ull << 8 | 1ull << 16;
+		view.trigs[1] = 1ull << 3 | 1ull << 11;
+		view.trigs[2] = 1ull << 6 | 1ull << 14;
+		view.trigs[3] = 1ull << 0 | 1ull << 8;
+		view.trigs[4] = 1ull << 4;
+		view.kit.machines[0] = 16;	// TRX-BD
+		view.kit.machines[1] = 27;	// TRX-XC
+		view.kit.machines[2] = 18;	// TRX-XT
+		view.kit.machines[3] = 18;	// TRX-XT
+		view.kit.machines[4] = 22;	// TRX-CH: five knobs
+		view.kit.machines[5] = 250;	// not a machine the table knows
+		view.kit.params[0][17] = 100;
+		addRow(view, 0, 17);
+		view.rows[0].values[16] = 0;
+		view.rows[0].values[8] = 30;
+		addRow(view, 1, 0);
+		view.rows[1].values[3] = 90;
+		addRow(view, 4, 2);
+		view.rows[2].values[4] = 90;
+		return view;
+	}
+
+	void testNamesAndContent()
 	{
 		SequencerModel m(md::MachineModel::Machinedrum, g_width, g_height);
 		require(!m.hasView() && m.steps() == 16, "no view: 16 steps");
 		require(m.hitTest(200, 200).kind == HitKind::None, "no view: nothing to hit in the timeline");
 
-		auto view = makeView(18, 32);	// B03
-		view.trigs[0] = 1ull << 0 | 1ull << 4 | 1ull << 8 | 1ull << 16;
-		view.trigs[3] = 1ull << 4;
-		view.kit.machines[0] = 16;	// TRX-BD
-		view.kit.machines[3] = 22;	// TRX-CH: five knobs
-		view.kit.machines[5] = 250;	// not a machine the table knows
-		view.kit.params[0][17] = 100;
-		view.kit.params[0][18] = 64;
-		addRow(view, 0, 17);
-		view.rows[0].values[16] = 0;
-		view.rows[0].values[8] = 30;
-		addRow(view, 3, 2);
-		view.rows[1].values[4] = 90;
-		m.setView(view);
-
+		m.setView(busyView());
 		require(SequencerModel::patternName(m.view().pattern) == "B03", "pattern name");
 		require(m.steps() == 32, "steps follow the length");
 		require(m.trig(0, 16) && !m.trig(0, 15) && m.locked(0, 16) && !m.locked(0, 0), "trigs and locks");
-		require(m.trackName(0) == "TRX-BD" && m.trackName(3) == "TRX-CH" && m.trackName(5) == "Track 6", "track names");
+		require(m.trackName(0) == "TRX-BD" && m.trackName(1) == "TRX-XC" && m.trackName(5) == "Track 6", "track names");
 		require(m.trackColour(0) == 0xe39a4c, "TRX colour");
 		require(m.base(0, 17) == 100 && m.value(0, 16, 17) == 0 && m.value(0, 0, 17) == 100, "values");
+		require(m.label(0, 17) == "Volume" && m.label(0, 0) == "Pitch" && m.label(4, 2) == "Highpass", "labels");
+		require(m.label(4, 5).empty() && m.label(5, 0) == "Synth A", "a machine's unused knobs have no name");
+		require(m.slots(4, 0).size() == 5 && m.slots(0, 1).size() == 8, "slots");
+		require(m.lockedParams(0) == std::vector<uint8_t>{17} && m.hasLocks(1, 0) && !m.hasLocks(1, 1), "locked params");
+		require(m.valueText(18, 64) == "0" && m.valueText(18, 0) == "\xe2\x88\x92" "64", "pan is bipolar");
+		require(m.rangeText(17, 30, 100) == "30\xe2\x80\x93" "100", "range text");
+		require(SequencerModel::paramName(md::MachineModel::Machinedrum, 17) == "Volume", "MD param 17 is volume");
+	}
 
-		// Layout: 16 rows leave room for lanes; cells fit beside the module.
-		require(m.rowHeight() >= SequencerModel::g_rowMin && m.rowsTop() + 16 * m.rowHeight() + SequencerModel::g_lanesMax
-			<= g_height, "rows and lanes fit");
-		require(m.stepX(32) <= m.timelineWidth() - SequencerModel::g_right + 0.01f, "cells fit the timeline");
-		requireCells(m, "with track 1 selected");
-		require(m.hitTest(40, m.rowTop(5) + 5).kind == HitKind::Track, "track label hit");
-		require(centreHit(m, m.playButton()).kind == HitKind::PlayButton, "play button hit");
-		require(centreHit(m, m.panelButton()).kind == HitKind::PanelButton, "panel button hit");
+	void testSelection()
+	{
+		SequencerModel m(md::MachineModel::Machinedrum, g_width, g_height);
+		auto view = busyView();
+		m.setView(view);
+		require(m.linked().empty() && m.picked().empty(), "nothing selected to begin with");
 
-		// Track 1's lanes: its locked parameter only, between its row and track 2's.
-		require(m.lanes().size() == 1 && m.lanes()[0] == 17, "lanes of track 1");
-		require(m.laneTop(0) == m.rowTop(0) + m.rowHeight() && m.rowTop(1) == m.laneTop(0) + m.laneHeight(),
-			"lane sits under its track");
-		const auto laneHit = m.hitTest(m.stepX(8) + 2, m.laneTop(0) + m.laneHeight() / 2);
-		require(laneHit.kind == HitKind::Lane && laneHit.step == 8 && laneHit.param == 17 && laneHit.track == 0, "lane hit");
-		for(const auto v : {0, 64, 127})
-			require(m.laneValueAt(0, m.laneValueY(0, v)) == v, "lane value round trip " + std::to_string(v));
-		require(m.laneLabel(17) == "Volume" && m.laneLabel(0) == "Pitch", "lane labels");
-		m.selectTrack(3);
-		require(m.lanes().size() == 1 && m.lanes()[0] == 2, "lanes of track 4");
-		require(m.laneLabel(2) == "Highpass", "lane label from the machine's knob");
-		requireCells(m, "with track 4 selected");
-		m.selectTrack(0);
+		// Names.
+		m.clickName(2, false);
+		require(m.linked() == std::vector<int>{2} && m.pickedTracks() == std::vector<int>{2}, "click picks a track");
+		m.clickName(2, false);
+		require(m.linked().empty(), "second click drops it");
+		m.clickName(1, false);
+		m.clickName(3, true);
+		m.clickName(2, true);
+		require(m.linked() == std::vector<int>{1, 2, 3}, "cmd-click adds tracks");
+		m.clickName(3, true);
+		require(m.linked() == std::vector<int>{1, 2}, "cmd-click drops one");
+		m.clickName(4, false);
+		require(m.linked() == std::vector<int>{4}, "a plain click picks one track alone");
 
-		// Selection, as in the mockups.
-		m.clickTrig(0, 4, false, false, false);
-		require(m.selection() == std::vector<int>{4} && m.anchor() == 4, "click picks a trig");
-		m.clickTrig(0, 4, false, false, false);
-		require(m.selection().empty(), "second click drops it");
-		m.clickTrig(0, 4, false, false, false);
-		m.clickTrig(0, 16, true, false, false);
-		require(m.selection() == std::vector<int>{4, 16}, "ctrl-click adds");
-		m.clickTrig(0, 4, true, false, false);
-		require(m.selection() == std::vector<int>{16}, "ctrl-click removes");
-		m.clickTrig(0, 0, false, false, false);
-		m.clickTrig(0, 16, false, true, false);
-		require(m.selection() == std::vector<int>{0, 4, 8, 16} && m.anchor() == 0, "shift-click picks the range");
-		m.clickTrig(0, 8, false, false, true);
-		require(m.selection().size() == 4, "a picked trig in a lane keeps the selection");
-		m.clickTrig(3, 4, false, false, false);
-		require(m.selectedTrack() == 3 && m.selection() == std::vector<int>{4}, "a trig on another track selects it");
-		m.selectTrack(0);
-		require(m.selection().empty(), "selecting a track clears the selection");
+		// Trigs, on any track; a picked trig selects its track.
+		m.clickCell(0, 4, false, false);
+		require(m.picked() == trigs({{0, 4}}) && m.pickedTracks().empty() && m.linked() == std::vector<int>{0},
+			"click picks a trig, dropping the tracks");
+		m.clickCell(0, 4, false, false);
+		require(m.picked() == trigs({{0, 4}}), "a second click keeps it");
+		m.clickCell(2, 6, true, false);
+		require(m.picked() == trigs({{0, 4}, {2, 6}}) && m.linked() == std::vector<int>{0, 2}, "cmd-click adds across tracks");
+		m.clickCell(0, 4, true, false);
+		require(m.picked() == trigs({{2, 6}}), "cmd-click drops one");
+		m.clickCell(0, 0, false, false);
+		m.clickCell(3, 8, false, true);
+		require(m.picked() == trigs({{0, 0}, {0, 4}, {0, 8}, {1, 3}, {2, 6}, {3, 0}, {3, 8}}),
+			"shift-click picks the rectangle from the anchor");
+		m.clickCell(1, 20, false, false);
+		require(m.picked().empty() && m.linked().empty(), "a click on an empty step clears everything");
+		m.clickName(1, false);
+		m.clickCell(1, 20, true, false);
+		require(m.linked() == std::vector<int>{1}, "cmd-click on an empty step keeps the selection");
 
-		// A band picks every trig whose cell it touches, and adds to what is kept.
-		m.sweep(0, 3.5f, 8.2f, {}, -1);
-		require(m.selection() == std::vector<int>{4, 8} && m.anchor() == 4 && m.band(), "sweep");
-		m.sweep(0, 15.9f, 16.1f, {0}, 0);
-		require(m.selection() == std::vector<int>{0, 16}, "sweep keeps");
+		// A band over tracks 1 to 3, steps 3 to 8, picks their trigs in it.
+		const auto y0 = m.rowTop(0) + 2, y1 = m.rowTop(2) + 2;
+		m.sweep({m.stepX(3) + 2, y0, m.stepX(8) + 2, y1}, {}, false);
+		require(m.picked() == trigs({{0, 4}, {0, 8}, {1, 3}, {2, 6}}) && m.band() && m.pickedTracks().empty(), "sweep");
+		m.clickName(4, true);
+		m.sweep({m.stepX(16) + 2, y0, m.stepX(16) + 4, y0}, m.picked(), true);
+		require(m.picked().size() == 5 && m.isPicked(0, 16) && m.pickedTracks() == std::vector<int>{4},
+			"a sweep with cmd keeps the selection and the named tracks");
 		m.endSweep();
 		require(!m.band(), "band ends");
 
-		// The module: three groups, the machine's knob names, values and their state.
-		require(m.pages() == 1 && m.groups().size() == 3, "MD module groups");
-		require(centreHit(m, m.number(17)).kind == HitKind::Number && centreHit(m, m.number(17)).param == 17,
-			"number hit");
-		require(m.numberLabel(0) == "Pitch" && m.numberLabel(17) == "Volume", "number labels");
-		m.selectTrack(3);
-		require(!m.number(4).empty() && m.number(5).empty(), "a machine's missing knobs are not shown");
-		m.selectTrack(0);
-		require(m.valueState(17) == ValueState::Base && m.valueRangeText(17) == "100", "no selection: kit value");
-		m.clickTrig(0, 4, false, false, false);
-		require(m.valueState(17) == ValueState::Unlocked, "unlocked trig");
-		m.clickTrig(0, 16, true, false, false);
-		require(m.valueState(17) == ValueState::SomeLocked && m.valueRangeText(17) == "0\xe2\x80\x93" "100",
-			"some locked: a range");
-		require(m.selectionText() == "B03, 2 trigs", "chip for two trigs");
-		require(centreHit(m, m.chip()).kind == HitKind::Chip, "chip hit while trigs are selected");
-		m.clickTrig(0, 16, false, false, false);
-		require(m.valueState(17) == ValueState::Locked && m.selectionText() == "B03 step 17", "locked");
-		require(m.valueText(18, 64) == "0" && m.valueText(18, 0) == "\xe2\x88\x92" "64", "pan is bipolar");
+		// Edits reach every selected track, where the parameter has the same name.
+		m.clearSelection();
+		require(m.targets(1) == std::vector<int>{1}, "an unselected track edits itself");
+		m.clickName(1, false);
+		m.clickName(2, true);
+		m.clickName(4, true);
+		require(m.targets(1) == std::vector<int>{1, 2, 4} && m.targets(0) == std::vector<int>{0}, "targets");
+		require(m.linkRows(1, 0) == std::vector<int>{1, 2}, "pitch: the toms, not the hat's gap");
+		require(m.linkRows(1, 17) == std::vector<int>{1, 2, 4}, "volume: all three");
 
-		// Edits: locks go on trigs only, and clamp; unlocks need a lock.
+		// A trig taken away on the machine leaves the selection; another pattern clears the trigs, not the tracks.
+		m.clickCell(0, 4, false, false);
+		m.clickCell(0, 8, true, false);
+		view.trigs[0] &= ~(1ull << 8);
+		m.setView(view);
+		require(m.picked() == trigs({{0, 4}}), "removed trig leaves the selection");
+		m.clickName(3, true);
+		view.pattern = 19;
+		m.setView(view);
+		require(m.picked().empty() && m.pickedTracks() == std::vector<int>{3}, "another pattern clears the trigs");
+	}
+
+	void testOpenTracks()
+	{
+		SequencerModel m(md::MachineModel::Machinedrum, g_width, g_height);
+		m.setView(busyView());
+		require(m.rowHeight() == SequencerModel::g_rowMax && m.maxScroll() == 0, "closed rows at full height");
+		require(m.stepX(32) <= m.timelineWidth() - m.rightWidth() + 0.01f, "cells fit the timeline");
+		requireCells(m, "all closed");
+		require(centreHit(m, m.playButton()).kind == HitKind::PlayButton, "play button hit");
+		require(centreHit(m, m.panelButton()).kind == HitKind::PanelButton, "panel button hit");
+		const auto r0 = m.rowTop(0) + 5;
+		require(m.hitTest(10, r0).kind == HitKind::Fold && m.hitTest(40, r0).kind == HitKind::Name, "fold and name");
+		require(m.hitTest(m.choiceX(), r0).kind == HitKind::Choice, "sliders");
+		require(m.choiceX() > m.stepX(32) && m.choiceX() < m.timelineWidth()
+			&& m.hitTest(m.timelineWidth() + 40, r0).kind == HitKind::None, "the sliders sit at the row's end");
+
+		// Opening a track: its locks as lanes, and its machine's own page of sliders.
+		m.toggleTrack(0, false);
+		require(m.trackView(0).open && m.lanes(0) == std::vector<uint8_t>{17} && m.trackView(0).pages
+			== std::vector<uint8_t>{0}, "track 1 opens on its locks and its synthesis page");
+		m.toggleTrack(3, false);
+		require(m.lanes(3).empty() && m.pages(3).size() == 1 && m.pages(3)[0].sliders.size() == 7,
+			"a track without locks opens on its machine's page");
+		require(m.pagesHeight(3) == 7 + 2 * SequencerModel::g_pageRow, "seven sliders in two rows");
+		require(m.rowTop(1) == m.rowTop(0) + std::max(2 * m.rowHeight(), m.pagesHeight(0)),
+			"a track takes its row and lanes, or its pages");
+		require(m.trackBottom(3) - m.rowTop(3) == m.pagesHeight(3), "a page taller than the row");
+		requireCells(m, "two open");
+
+		// Lanes, their sliders and pages are hit where they are drawn.
+		const auto lt = m.laneTop(0, 0);
+		const auto laneHit = m.hitTest(m.stepX(8) + 2, lt + m.laneHeight() / 2);
+		require(laneHit.kind == HitKind::Lane && laneHit.step == 8 && laneHit.param == 17 && laneHit.track == 0, "lane hit");
+		require(m.hitTest(m.stepX(9) + 2, lt + 5).kind == HitKind::None, "no trig, no segment");
+		require(m.hitTest(50, lt + 5).kind == HitKind::None, "nothing beside a lane");
+		for(const auto v : {0, 64, 127})
+			require(m.laneValueAt(lt, m.laneValueY(lt, v)) == v, "lane value round trip " + std::to_string(v));
+		const auto slider = m.sliderRect(0, 0);
+		require(slider.x == m.sliderX() && slider.x > m.stepX(32) && slider.right() < m.timelineWidth() && slider.y > lt
+			&& slider.bottom() < lt + m.laneHeight(), "a slider at the lane's end");
+		const auto sliderHit = centreHit(m, slider);
+		require(sliderHit.kind == HitKind::Slider && sliderHit.track == 0 && sliderHit.param == 17, "lane slider hit");
+		require(m.hitTest(m.stepX(32) + 2, lt + 2) == sliderHit, "the lane's end around the slider is the slider too");
+		require(m.sliderRect(0, 1).empty(), "one lane, one slider");
+		// A page's sliders sit where the knobs are: knob F second on the bottom row, under knob B.
+		const auto page = m.pages(3)[0];
+		const auto r5 = page.sliders[5].rect;
+		const auto pageHit = centreHit(m, r5);
+		require(pageHit.kind == HitKind::Slider && pageHit.track == 3 && pageHit.param == 5, "page slider hit");
+		const auto r1 = page.sliders[1].rect;
+		require(page.sliders[1].param == 1 && r5.x == r1.x && r5.y == r1.y + SequencerModel::g_pageRow
+			&& page.panel.right() < m.width(), "a slider where its knob is");
+		require(m.hitTest(r5.x + 2 * (r5.w + SequencerModel::g_sliderGap) + r5.w / 2, r5.y + r5.h / 2).kind
+			== HitKind::None, "no eighth slider");
+
+		// Closing keeps the choice; opening again brings it back. Alt opens every track.
+		m.toggleTrack(0, false);
+		require(!m.trackView(0).open && m.lanes(0).empty() && m.pages(0).empty()
+			&& m.trackView(0).lanes == std::vector<uint8_t>{17}, "closed");
+		m.toggleTrack(0, true);
+		require(m.trackView(0).open && m.lanes(0) == std::vector<uint8_t>{17}, "reopened as it was");
+		for(int t = 0; t < m.tracks(); ++t)
+			require(m.trackView(t).open, "alt opens all");
+		require(m.rowHeight() < SequencerModel::g_rowMax && m.maxScroll() == 0, "rows shrink to fit");
+		// Every page on every track too: rows at their least, then the board scrolls.
+		std::vector<SequencerModel::TrackView> views;
+		for(int t = 0; t < m.tracks(); ++t)
+		{
+			views.push_back(m.trackView(t));
+			auto v = views.back();
+			v.pages = {0, 1, 2};
+			m.setTrackView(t, v);
+		}
+		require(m.rowHeight() == SequencerModel::g_rowMin && m.maxScroll() > 0, "rows shrink, then the board scrolls");
+		const auto before = m.rowTop(10);
+		m.scrollBy(40);
+		require(m.scroll() == 40 && m.rowTop(10) == before - 40 && !m.scrollThumb().empty(), "scrolling");
+		requireCells(m, "scrolled");
+		m.scrollBy(1e6f);
+		require(m.scroll() == m.maxScroll() && m.contentBottom() == m.rowsBottom(), "scrolls to the end");
+		for(int t = 0; t < m.tracks(); ++t)
+			m.setTrackView(t, views[static_cast<size_t>(t)]);
+		m.toggleTrack(0, true);
+		require(m.maxScroll() == 0 && m.scroll() == 0, "closing all ends the scroll");
+
+		// Selected tracks open and close together.
+		m.clickName(1, false);
+		m.clickName(2, true);
+		m.toggleTrack(2, false);
+		require(m.trackView(1).open && m.trackView(2).open && !m.trackView(3).open, "selected tracks open together");
+
+		// What tracks show survives a save and a load.
+		const auto saved = m.saveTracks();
+		SequencerModel n(md::MachineModel::Machinedrum, g_width, g_height);
+		n.setView(busyView());
+		const auto revision = n.tracksRevision();
+		n.loadTracks(saved);
+		require(n.tracksRevision() != revision, "a load changes the revision");
+		for(int t = 0; t < m.tracks(); ++t)
+			require(n.trackView(t) == m.trackView(t), "track " + std::to_string(t + 1) + " restored");
+		n.loadTracks("3 1 0,99,x,17 2,9\n4 1 18\n99 1 - -\nnonsense\n");
+		require(n.trackView(3).lanes == std::vector<uint8_t>{0, 17} && n.trackView(3).pages == std::vector<uint8_t>{2}
+			&& n.trackView(4).lanes == std::vector<uint8_t>{18} && n.trackView(4).pages.empty() && !n.trackView(1).open,
+			"a load skips what it cannot read");
+	}
+
+	void testMenu()
+	{
+		SequencerModel m(md::MachineModel::Machinedrum, g_width, g_height);
+		m.setView(busyView());
+		const auto choice = m.hitTest(m.choiceX(), m.rowTop(2) + 5);
+		require(choice.kind == HitKind::Choice && choice.track == 2, "sliders hit");
+		m.openMenu(choice.track, choice.bottom, true);
+		require(m.menuOpen() && m.menuTitle() == "TRX-XT, track 3", "menu for one track");
+		const auto r = m.menuRect();
+		require(r.right() <= m.choiceX() + 0.01f && r.y >= choice.bottom && r.bottom() <= m.height(), "menu placement");
+		const auto columns = m.menuColumns();
+		require(columns.size() == 3 && columns[0].items.size() == 7 && columns[1].items.size() == 8, "menu columns");
+		require(m.hitTest(r.x - 5, r.y + 5).kind == HitKind::MenuOutside, "outside the menu");
+		require(m.hitTest(r.x + 10, r.y + 10).kind == HitKind::MenuInside, "inside the menu");
+
+		// A parameter's row toggles its lane, with the slider at its end: the track opens with it.
+		const auto& decay = columns[0].items[1];
+		const auto hit = centreHit(m, decay.row);
+		require(hit.kind == HitKind::MenuToggle && hit.param == 1 && hit.group < 0, "row toggle hit");
+		m.chooseParam(1);
+		require(m.trackView(2).open && m.lanes(2) == std::vector<uint8_t>{1} && m.pages(2).empty() && m.menuShows(1)
+			&& !m.sliderRect(2, 0).empty(), "a lane chosen");
+		m.chooseParam(1);
+		require(!m.trackView(2).open && m.trackView(2).lanes.empty(), "chosen again, it goes, and the track closes");
+
+		// A heading only names its column.
+		require(centreHit(m, columns[0].heading.row).kind == HitKind::MenuInside, "a heading is no toggle");
+
+		// The page toggles beside solo, two by two on the MD: Synth and Effects over Routing.
+		m.closeMenu();
+		const auto synth = m.pageToggleRect(1, 0);
+		const auto routing = m.pageToggleRect(1, 2);
+		require(m.pageColumns() == 2 && synth.x > m.soloRect(1).right() && routing.x == synth.x && routing.y > synth.y
+			&& m.pageToggleRect(1, 1).right() <= m.timelineWidth() && SequencerModel::pageLetter("Effects") == "E"
+			&& SequencerModel::pageLetter("LFO 2") == "2", "page toggles beside solo");
+		const auto toggle = centreHit(m, m.pageToggleRect(1, 2));
+		require(toggle.kind == HitKind::Page && toggle.track == 1 && toggle.group == 2, "page toggle hit");
+		// One shows its page on the track and each selected with it whose machine has sliders in the group; a closed
+		// track opens with that page alone.
+		m.clickName(1, false);
+		m.clickName(2, true);
+		m.clickName(4, true);
+		m.openMenu(1, m.laneTop(1, 0), false);
+		require(m.menuTitle() == "Tracks 2, 3 and 5" && m.menuRect().x < m.timelineWidth() / 2, "menu for three tracks");
+		m.closeMenu();
+		m.togglePage(1, 0);
+		require(m.pages(1).size() == 1 && m.pages(1)[0].sliders.size() == 7 && m.pages(4)[0].sliders.size() == 5
+			&& m.lanes(1).empty() && m.showsPage(1, 0) && m.showsPage(4, 0) && !m.showsPage(0, 0),
+			"each track takes the page, with the sliders its machine has");
+		m.openMenu(1, m.rowTop(1) + m.rowHeight(), true);
+		m.chooseParam(17);
+		require(m.lanes(1) == std::vector<uint8_t>{17} && m.lanes(4) == std::vector<uint8_t>{17}, "volume on all three");
+		require(m.menuLit(4) && !m.menuLit(0), "the menu lights its tracks' labels");
+		m.closeMenu();
+		m.togglePage(4, 0);
+		require(m.pages(1).empty() && m.pages(4).empty() && m.trackView(4).open, "page off; the lane keeps them open");
+		m.toggleTrack(0, false);
+		require(m.showsPage(0, 0), "track 1 opens on its synthesis page");
+		m.toggleTrack(0, false);
+		m.togglePage(0, 1);
+		require(m.trackView(0).open && m.trackView(0).pages == std::vector<uint8_t>{1}, "a closed track opens with one page");
+		m.togglePage(0, 1);
+		require(!m.showsPage(0, 1) && m.trackView(0).open == !m.trackView(0).lanes.empty(), "hiding it closes the track");
+	}
+
+	void testEdits()
+	{
+		SequencerModel m(md::MachineModel::Machinedrum, g_width, g_height);
+		auto view = busyView();
+		view.kit.params[1][0] = 50;
+		view.kit.params[2][0] = 60;
+		view.kit.params[4][17] = 90;
+		m.setView(view);
+
+		// Nothing selected: a slider is its track's kit value.
+		const auto st = m.sliderState(0, 17);
+		require(!st.selected && st.lo == 100 && st.hi == 100, "kit slider state");
+		auto plan = m.sliderPlan(0, 17);
+		require(plan.size() == 1 && plan[0].track == 0 && plan[0].kit == 100 && plan[0].steps.empty(), "kit plan");
+
+		// Trigs picked on two toms, the third tom picked by name: locks on two, the kit value on the third. The hat
+		// has no pitch.
+		m.clickCell(1, 3, false, false);
+		m.clickCell(2, 6, true, false);
+		m.clickName(3, true);
+		m.clickName(4, true);
+		plan = m.sliderPlan(1, 0);
+		require(plan.size() == 3, "pitch reaches the three toms");
+		require(plan[0].track == 1 && plan[0].steps == std::vector<int>{3} && plan[0].start == std::vector<int>{90}
+			&& plan[0].kit < 0, "a lock where a trig is picked");
+		require(plan[1].track == 2 && plan[1].start == std::vector<int>{60}, "the kit's value where it has no lock");
+		require(plan[2].track == 3 && plan[2].kit == 64 && plan[2].steps.empty(), "the kit where no trig is picked");
+		const auto ks = m.sliderState(1, 0);
+		require(ks.selected && ks.locked && ks.lo == 90 && ks.hi == 90, "slider over the picked trig");
+		require(m.sliderUnlocks(1, 0) == trigs({{1, 3}}), "only locks are cleared");
+
+		// Lanes: a picked trig moves every picked trig whose parameter has its name; another, itself.
+		require(m.lanePairs(1, 3, 0) == trigs({{1, 3}, {2, 6}}), "lane pairs on a picked trig");
+		require(m.lanePairs(1, 11, 0) == trigs({{1, 11}}), "a trig that is not picked moves alone");
+		const auto lp = m.lanePlan(1, 3, 0);
+		require(lp.size() == 2 && lp[1].track == 2 && lp[1].steps == std::vector<int>{6}, "lane plan");
+
+		// The labels an action would move light up.
+		m.setHover({HitKind::Slider, 1, -1, 0});
+		require(m.lit(1, 0) && m.lit(2, 0) && m.lit(3, 0) && !m.lit(4, 0) && !m.lit(1, 1), "slider lights its rows");
+		m.setHover({HitKind::Lane, 1, 3, 0});
+		require(m.lit(2, 0) && !m.lit(3, 0), "lane lights its trigs' tracks");
+
+		// Locks go on trigs only, and clamp; unlocks need a lock.
 		require(!m.lockEdit(0, 1, 17, 50), "no lock without a trig");
 		const auto lock = m.lockEdit(0, 4, 17, 200);
 		require(lock && lock->kind == md::RamEdit::Kind::Lock && lock->value == 127 && lock->pattern == 18
 			&& lock->param == 17, "lock edit");
 		require(!m.unlockEdit(0, 4, 17) && m.unlockEdit(0, 16, 17), "unlock needs a lock");
-		require(SequencerModel::paramName(md::MachineModel::Machinedrum, 17) == "Volume", "MD param 17 is volume");
-
-		// A trig taken away on the machine leaves the selection; another pattern clears it.
-		m.clickTrig(0, 4, false, false, false);
-		m.clickTrig(0, 8, true, false, false);
-		view.trigs[0] &= ~(1ull << 8);
-		m.setView(view);
-		require(m.selection() == std::vector<int>{4}, "removed trig leaves the selection");
-		view.pattern = 19;
-		m.setView(view);
-		require(m.selection().empty(), "another pattern clears the selection");
 	}
 
 	void testMonomachine()
@@ -186,9 +417,11 @@ namespace
 		view.kit.machines[0] = 4;	// SWAVE-SAW: no knob D
 		m.setView(view);
 
-		require(m.tracks() == 6 && m.rowHeight() == SequencerModel::g_rowMax, "six full-height rows");
+		require(m.tracks() == 6, "six tracks");
 		requireCells(m, "on the MM");
 		require(m.trackName(0) == "SWAVE-SAW" && m.trackName(1) == "GND-GND", "MM track names");
+		require(m.label(0, 3).empty() && !m.label(0, 4).empty(), "SWAVE-SAW has no knob D");
+		require(m.label(0, 13) == "Amp volume" && m.label(0, 39) == "LFO 1 depth" && m.label(0, 56).empty(), "MM names");
 
 		// A new trig takes the note of the track's trig before it, wrapping round the pattern.
 		require(m.trigEdit(1, 12, true).note == 0x2b, "note from the trig before");
@@ -196,21 +429,106 @@ namespace
 		require(m.trigEdit(1, 0, true).note == 0x2b, "note wraps round the pattern");
 		require(m.trigEdit(4, 3, true).note == 0x30, "default note on an empty track");
 
-		// Two pages: synth, amp, filter and effects, then the LFOs.
-		require(m.pages() == 2 && m.groups().size() == 4, "MM sound page");
-		require(m.groupTop(3) + SequencerModel::g_groupHeader + 2 * SequencerModel::g_numberHeight <= g_height,
-			"MM groups fit");
-		require(m.numberLabel(13) == "Volume" && SequencerModel::paramName(md::MachineModel::Monomachine, 13)
-			== "Amp volume", "amp volume");
-		require(m.number(3).empty() && !m.number(4).empty(), "SWAVE-SAW has no knob D");
-		require(centreHit(m, m.pageTab(1)).kind == HitKind::PageTab && centreHit(m, m.pageTab(1)).page == 1,
-			"page tab hit");
-		m.setPage(1);
-		require(m.groups().size() == 3 && m.number(13).empty() && centreHit(m, m.number(39)).param == 39,
-			"MM LFO page");
-		require(m.numberLabel(39) == "Depth" && m.laneLabel(39) == "LFO 1 depth", "LFO names");
-		require(SequencerModel::paramName(md::MachineModel::Monomachine, 56).empty(), "MM 56 is not lockable");
+		// An open track shows its notes in a piano roll, from two below its lowest to two above its highest, and at
+		// least g_noteSpan of them; its lanes go under it.
+		require(m.notesHeight(1) == 0 && m.note(1, 2) == 0x24 && m.note(1, 3) == -1, "notes, closed");
+		require(SequencerModel::noteName(60) == "C3" && SequencerModel::noteName(0x25) == "C#1", "note names as Live's");
+		m.toggleTrack(1, false);
+		require(m.noteLow(1) == 33 && m.noteHigh(1) == 45 && m.notesHeight(1) == 13 * SequencerModel::g_semitone,
+			"the notes lane's range");
+		require(m.laneTop(1, 0) == m.notesTop(1) + m.notesHeight(1) && m.notesTop(1) == m.rowTop(1) + m.rowHeight(),
+			"lanes under the notes");
+		require(m.trackBottom(1) - m.rowTop(1) >= m.rowHeight() + m.notesHeight(1), "the track holds its notes");
+		requireCells(m, "with a notes lane");
+		const auto nr = m.noteRect(1, 10);
+		require(!nr.empty() && nr.y >= m.noteY(1, 0x2b) && nr.bottom() <= m.noteY(1, 0x2b) + SequencerModel::g_semitone,
+			"a note in its row");
+		const auto nh = centreHit(m, nr);
+		require(nh.kind == HitKind::Note && nh.track == 1 && nh.step == 10 && nh.param == 0x2b, "note hit");
+		const auto off = m.hitTest(m.stepX(4) + 2, m.noteY(1, 40) + 2);
+		require(off.kind == HitKind::Note && off.step == 4 && off.param == 40, "a hit off the notes");
+		require(m.noteEdit(1, 10, 0x30).note == 0x30 && m.noteEdit(1, 10, 0x30).on && m.noteEdit(1, 4, 200).note == 127,
+			"note edits");
+		m.sweep({m.stepX(1), m.noteY(1, 0x24) + 1, m.stepX(12), m.noteY(1, 0x24) + 3}, {}, false);
+		require(m.picked() == std::vector<SequencerModel::Trig>{{1, 2}}, "a sweep in the notes lane takes its notes");
+		m.endSweep();
+		m.clearSelection();
+		m.toggleTrack(1, false);
+		require(m.notesHeight(1) == 0, "closed again");
+
+		// The menu has a column per group, four to a row, and fits the board.
+		m.openMenu(0, m.rowTop(0) + m.rowHeight(), true);
+		const auto r = m.menuRect();
+		require(m.menuColumns().size() == 7 && r.x >= 0 && r.bottom() <= m.height(), "MM menu");
 		require(m.valueText(14, 0) == "\xe2\x88\x92" "64", "amp pan is bipolar");
+	}
+}
+
+namespace
+{
+	void testMutes()
+	{
+		SequencerModel m(md::MachineModel::Machinedrum, g_width, g_height);
+		auto view = busyView();
+		view.mutes = 1 << 3;
+		m.setView(view);
+		require(m.muted(3) && m.silent(3) && !m.muted(0) && m.wantedMutes() == 1 << 3 && !m.mutesPending(),
+			"the machine's mutes are taken");
+
+		// The buttons sit at the row's end, after the sliders.
+		const auto mh = centreHit(m, m.muteRect(2));
+		require(mh.kind == HitKind::Mute && mh.track == 2 && centreHit(m, m.soloRect(2)).kind == HitKind::Solo,
+			"mute and solo hits");
+		require(m.muteRect(2).x > m.choiceX() + 8 && m.soloRect(2).right() <= m.timelineWidth(), "at the row's end");
+		require(m.hitTest(m.choiceX(), m.rowTop(2) + m.rowHeight() / 2).kind == HitKind::Choice, "the sliders still");
+
+		m.clickMute(2);
+		require(m.muted(2) && m.wantedMutes() == (1 << 3 | 1 << 2) && m.mutesPending(), "mute");
+		view.mutes = 1 << 3 | 1 << 2;
+		m.setView(view);
+		require(!m.mutesPending(), "the machine took it");
+
+		// Exclusive solo; a second one added.
+		m.clickSolo(5, false);
+		require(m.soloed(5) && m.wantedMutes() == (0xffff & ~(1 << 5)) && m.muted(2) && !m.muted(7),
+			"a solo mutes the rest on the machine, and keeps the mutes set here");
+		m.clickSolo(6, true);
+		require(m.wantedMutes() == (0xffff & ~(1 << 5 | 1 << 6)), "a second solo");
+		view.mutes = m.wantedMutes();
+		m.setView(view);
+		require(!m.mutesPending() && m.muted(2) && !m.muted(7) && m.silent(7), "solo taken");
+
+		// Saved with the board's view, and brought back.
+		const auto saved = m.saveTracks();
+		require(saved.find("s 96 12\n") != std::string::npos, "solos saved with the mutes: " + saved);
+		SequencerModel n(md::MachineModel::Machinedrum, g_width, g_height);
+		n.setView(view);
+		n.loadTracks(saved);
+		require(n.soloed(5) && n.soloed(6) && n.muted(2) && n.muted(3) && !n.muted(7) && !n.mutesPending(),
+			"solos restored");
+
+		// Ending the solos puts the mutes back.
+		m.clickSolo(5, true);
+		m.clickSolo(6, true);
+		require(m.wantedMutes() == (1 << 3 | 1 << 2) && m.mutesPending() && m.saveTracks().find("s ") == std::string::npos,
+			"solo off");
+		view.mutes = m.wantedMutes();
+		m.setView(view);
+		require(!m.mutesPending(), "solo off taken");
+
+		// Mutes changed on the machine's panel are taken, and end a solo.
+		m.clickSolo(0, false);
+		view.mutes = m.wantedMutes();
+		m.setView(view);
+		view.mutes = 1;
+		m.setView(view);
+		require(!m.soloed(0) && m.muted(0) && !m.muted(2) && m.wantedMutes() == 1, "the panel's mutes taken");
+
+		// What the machine does not take, it keeps.
+		m.clickMute(9);
+		require(m.mutesPending(), "pending");
+		m.settleMutes();
+		require(!m.muted(9) && !m.mutesPending(), "settled to the machine's");
 	}
 }
 
@@ -218,7 +536,12 @@ int main()
 {
 	try
 	{
-		testMachinedrum();
+		testMutes();
+		testNamesAndContent();
+		testSelection();
+		testOpenTracks();
+		testMenu();
+		testEdits();
 		testMonomachine();
 		std::cout << "mdSequencerModelTest: PASS\n";
 		return 0;
