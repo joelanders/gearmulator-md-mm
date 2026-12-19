@@ -31,10 +31,11 @@ namespace juceRmlUi
 namespace mdJucePlugin
 {
 	// The pattern board. The editor adds it to any skin's document, over the hardware panel and the same size, so
-	// switching between the two keeps the window as it is. It reads the pattern being played through md::RamBridge
-	// and sends lock and trig edits back through its queue, so they land between machine slices on the audio thread.
-	// Kit values go through the plugin's parameters instead, as a knob turned on the machine would, so the host's
-	// automation follows them.
+	// switching between the two keeps the window as it is. It reads the pattern it shows through
+	// md::RamBridge and sends lock, trig and length edits back through its queue, so they land between machine slices
+	// on the audio thread. Kit values go through the plugin's parameters instead, as a knob turned on the machine
+	// would, so the host's automation follows them, and the pattern the machine plays is chosen with its SET STATUS
+	// message.
 	class SequencerView
 	{
 		friend struct SequencerViewTestAccess;
@@ -48,10 +49,14 @@ namespace mdJucePlugin
 		using SetKit = std::function<void(int _track, int _param, int _value)>;
 		// Mutes or unmutes a track on the machine; false if it cannot yet.
 		using SetMute = std::function<bool(int _track, bool _muted)>;
+		// Makes the machine play a pattern.
+		using SelectPattern = std::function<void(int _pattern)>;
 
 		SequencerView(md::MachineModel _model, Rml::Element& _body, Press _press, Close _close, Open _open,
 			SetKit _setKit, SetMute _setMute);
 		~SequencerView();
+
+		void setSelectPattern(SelectPattern _select) { m_selectPattern = std::move(_select); }
 
 		bool isOpen() const { return m_open; }
 		void setOpen(bool _open);
@@ -78,6 +83,11 @@ namespace mdJucePlugin
 		void paintOpenButton(juce::Graphics& _g) const;
 		void showOpenButton(bool _show);
 		void paintMenu(juce::Graphics& _g) const;
+		void paintPatternsBar(juce::Graphics& _g) const;
+		void paintPatterns(juce::Graphics& _g) const;
+		juce::Colour launchColour(int _pattern) const;
+		bool tickPatterns(double _nowMilliseconds);
+		void launch(int _pattern);
 		bool pointerToBoard(const Rml::Event& _event, float& _x, float& _y) const;
 		void onMouseDown(Rml::Event& _event);
 		void onDrag(Rml::Event& _event);
@@ -98,7 +108,8 @@ namespace mdJucePlugin
 			Sweep,		// on a step: a click, or a drag that sweeps a rectangle of trigs
 			Lane,		// a lock lane: the trigs it moves follow the pointer
 			Slider,		// a slider: the selected trigs' locks on each track it reaches, or the kit's value
-			Note		// a note: the selected notes follow the pointer, a semitone at a time
+			Note,		// a note: the selected notes follow the pointer, a semitone at a time
+			Length		// the pattern's length: up or down, a step at a time
 		};
 
 		Rml::Element& m_body;
@@ -108,6 +119,7 @@ namespace mdJucePlugin
 		Open m_openBoard;
 		SetKit m_setKit;
 		SetMute m_setMute;
+		SelectPattern m_selectPattern;
 		Rml::Element* m_board = nullptr;
 		juceRmlUi::ElemCanvas* m_canvas = nullptr;
 		Rml::Element* m_openButton = nullptr;	// on the panel
@@ -141,6 +153,11 @@ namespace mdJucePlugin
 		};
 		std::vector<NoteMove> m_noteMoves;
 		bool m_clickOnUp = false;	// a note already selected: a click without a drag picks it alone
+		int m_lengthStart = 0;
+		int m_lengthSent = 0;
+		double m_now = 0;
+		double m_cuedAt = 0;
+		bool m_blink = false;	// a cued pattern's triangle, lit or not
 		int m_commandedMutes = -1;	// the mutes last sent to the machine, or what it has when none are on the way
 		double m_mutesSentAt = 0;
 	};

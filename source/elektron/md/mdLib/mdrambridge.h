@@ -117,7 +117,8 @@ namespace md
 			Trig,
 			Lock,
 			Unlock,
-			SongPattern
+			SongPattern,
+			Length		// the pattern's length, in value
 		};
 
 		Kind kind = Kind::Trig;
@@ -137,6 +138,7 @@ namespace md
 		static constexpr int g_watchNone = -2;
 		static constexpr int g_watchPlaying = -1;
 		static constexpr uint32_t g_queueSize = 256;
+		static constexpr int g_minLength = 2;
 
 		explicit RamBridge(MachineModel _model);
 
@@ -152,6 +154,11 @@ namespace md
 		RamEditResult setLock(RamBridgeMemory& _mem, int _pattern, int _track, int _param, int _step, uint8_t _value);
 		RamEditResult clearLock(RamBridgeMemory& _mem, int _pattern, int _track, int _param, int _step);
 		RamEditResult setSongRowPattern(RamBridgeMemory& _mem, int _row, uint8_t _pattern);
+		// A pattern's length, 2 to 64 steps, as the panel's scale setup sets it. The MD holds a pattern in pages of 16
+		// steps, its scale: a length past the pages it has adds pages, each filled as the scale setup fills it, and a
+		// shorter length keeps them, so a longer one brings their steps back. The MM plays a new length at once; the
+		// MD, playing, takes it as the pattern next starts over.
+		RamEditResult setLength(RamBridgeMemory& _mem, int _pattern, int _length);
 		RamEditResult apply(RamBridgeMemory& _mem, const RamEdit& _edit);
 		std::vector<uint8_t> readPatternBytes(RamBridgeMemory& _mem, int _pattern) const;
 		void writePatternBytes(RamBridgeMemory& _mem, int _pattern, const std::vector<uint8_t>& _bytes);
@@ -189,6 +196,10 @@ namespace md
 		bool rowEmpty(RamBridgeMemory& _mem, int _pattern, int _row) const;
 		void removeRow(RamBridgeMemory& _mem, int _pattern, int _track, int _param);
 		void addToLockCount(RamBridgeMemory& _mem, int _pattern, int _delta);
+		static uint32_t stepBit(uint32_t _low, uint32_t _high, int _step, uint8_t& _bit);
+		template<typename F> void forEachWord(int _pattern, bool _trigs, F&& _f) const;
+		void copyStep(RamBridgeMemory& _mem, int _pattern, int _from, int _to);
+		void addPage(RamBridgeMemory& _mem, int _pattern);
 
 		const RamBridgeLayout& m_layout;
 		std::array<RamEdit, g_queueSize> m_queue{};

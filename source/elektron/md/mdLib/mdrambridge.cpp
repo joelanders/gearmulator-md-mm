@@ -2,6 +2,8 @@
 
 #include "mdmc.h"
 
+#include <algorithm>
+
 namespace md
 {
 	namespace
@@ -40,6 +42,22 @@ namespace md
 			0x11, 72, 64,
 			0x1c1, 1,
 			0x1fff3f, 4};
+
+		// MD pages. A record's +0x93 is its scale, the pages of 16 steps the pattern holds, less one. Steps take bits
+		// of big-endian 32-bit words, steps 1-32 in one word and 33-64 in another: each track's trigs; the pattern's
+		// accent, slide and swing words, at +0x80 in the first record and +0x40 in the second; and each track's own
+		// accent, slide and swing, 16 words each, for steps 1-32 in an array of 0xcc-byte entries at 0x16bdc0 (from
+		// +0x0c) and for steps 33-64 at +0x84c in the second record.
+		constexpr uint32_t g_mdScale = 0x93;
+		constexpr uint32_t g_mdPatternWords = 0x80;
+		constexpr uint32_t g_mdExtPatternWords = 0x40;
+		constexpr uint32_t g_mdTrackWords = 0x16bdc0 + 0x0c;
+		constexpr uint32_t g_mdTrackWordsStride = 0xcc;
+		constexpr uint32_t g_mdExtTrackWords = 0x84c;
+
+		// The MM plays the length of the pattern it has loaded from three copies of it, which its scale setup sets with
+		// the record's.
+		constexpr uint32_t g_mmLiveLengths[] = {0x2bda39, 0x2bda41, 0x2bda49};
 
 		// A trig placed from the MM panel sets the amp, filter and LFO trigs and the block at +0x120.
 		constexpr uint32_t g_mmTrigBlocks[] = {0x000, 0x030, 0x060, 0x120};
@@ -362,6 +380,108 @@ namespace md
 		return RamEditResult::Ok;
 	}
 
+	// The byte and bit of an MD step in a pair of big-endian 32-bit words, steps 1-32 at _low and 33-64 at _high.
+	uint32_t RamBridge::stepBit(const uint32_t _low, const uint32_t _high, const int _step, uint8_t& _bit)
+	{
+		_bit = static_cast<uint8_t>(1u << (_step & 7));
+		if(_step < 32)
+			return _low + static_cast<uint32_t>(3 - _step / 8);
+		return _high + static_cast<uint32_t>(3 - (_step - 32) / 8);
+	}
+
+	// Calls _f(low, high) for each pair of an MD pattern's words, steps 1-32 and 33-64: its tracks' trigs if _trigs,
+	// and the accent, slide and swing words, the pattern's and each track's.
+	template<typename F> void RamBridge::forEachWord(const int _pattern, const bool _trigs, F&& _f) const
+	{
+		if(_trigs)
+			for(uint32_t t = 0; t < 16; ++t)
+				_f(record(_pattern) + t * 4, ext(_pattern) + t * 4);
+		for(uint32_t w = 0; w < 3; ++w)
+			_f(record(_pattern) + g_mdPatternWords + w * 4, ext(_pattern) + g_mdExtPatternWords + w * 4);
+		const auto trackWords = g_mdTrackWords + static_cast<uint32_t>(_pattern) * g_mdTrackWordsStride;
+		for(uint32_t w = 0; w < 3 * 16; ++w)
+			_f(trackWords + w * 4, ext(_pattern) + g_mdExtTrackWords + w * 4);
+	}
+
+	// One step's every byte and bit, on the MD: trigs, locks in every row, and the accent, slide and swing bits.
+	void RamBridge::copyStep(RamBridgeMemory& _mem, const int _pattern, const int _from, const int _to)
+	{
+		forEachWord(_pattern, true, [&](const uint32_t _low, const uint32_t _high)
+		{
+			uint8_t from, to;
+			const auto src = stepBit(_low, _high, _from, from);
+			const auto dst = stepBit(_low, _high, _to, to);
+			const auto value = _mem.read8(dst);
+			const auto on = (_mem.read8(src) & from) != 0;
+			_mem.write8(dst, on ? static_cast<uint8_t>(value | to) : static_cast<uint8_t>(value & ~to));
+		});
+		for(int r = 0; r < m_layout.lockRows; ++r)
+			_mem.write8(cell(_pattern, r, _to), _mem.read8(cell(_pattern, r, _from)));
+	}
+
+	// The MD's scale setup, one page up, and the length becomes the scale's. The second page keeps what the first
+	// record holds. A page in the second record takes the steps 32 before it, but only when no track has a trig from
+	// it to step 64; otherwise it keeps what it holds too. Filling the third page clears the fourth's accent, slide
+	// and swing bits, though not its locks.
+	void RamBridge::addPage(RamBridgeMemory& _mem, const int _pattern)
+	{
+		const auto scale = std::min<int>(_mem.read8(record(_pattern) + g_mdScale), 3);
+		if(scale >= 3)
+			return;
+		const auto first = (scale + 1) * 16;
+		auto empty = first >= 32;
+		for(int t = 0; t < 16 && empty; ++t)
+		{
+			uint32_t word = 0;
+			for(uint32_t i = 0; i < 4; ++i)
+				word = word << 8 | _mem.read8(ext(_pattern) + static_cast<uint32_t>(t) * 4 + i);
+			empty = (word >> (first - 32)) == 0;
+		}
+		for(int s = first; empty && s < first + 16; ++s)
+			copyStep(_mem, _pattern, s - 32, s);
+		for(int s = first + 16; empty && s < 64; ++s)
+		{
+			forEachWord(_pattern, false, [&](const uint32_t _low, const uint32_t _high)
+			{
+				uint8_t bit;
+				const auto addr = stepBit(_low, _high, s, bit);
+				_mem.write8(addr, static_cast<uint8_t>(_mem.read8(addr) & ~bit));
+			});
+		}
+		_mem.write8(record(_pattern) + g_mdScale, static_cast<uint8_t>(scale + 1));
+		_mem.write8(record(_pattern) + m_layout.length, static_cast<uint8_t>(first + 16));
+	}
+
+	RamEditResult RamBridge::setLength(RamBridgeMemory& _mem, const int _pattern, const int _length)
+	{
+		if(_pattern < 0 || _pattern >= m_layout.patterns || _length < g_minLength || _length > m_layout.steps)
+			return RamEditResult::OutOfRange;
+		const auto addr = record(_pattern) + m_layout.length;
+		auto changed = false;
+		if(m_layout.model == MachineModel::Machinedrum)
+		{
+			while(_length > (std::min<int>(_mem.read8(record(_pattern) + g_mdScale), 3) + 1) * 16)
+			{
+				addPage(_mem, _pattern);
+				changed = true;
+			}
+		}
+		if(_mem.read8(addr) != _length)
+		{
+			_mem.write8(addr, static_cast<uint8_t>(_length));
+			changed = true;
+		}
+		if(m_layout.model == MachineModel::Monomachine && _mem.read8(m_layout.livePattern) == _pattern)
+		{
+			for(const auto live : g_mmLiveLengths)
+			{
+				changed |= _mem.read8(live) != _length;
+				_mem.write8(live, static_cast<uint8_t>(_length));
+			}
+		}
+		return changed ? RamEditResult::Ok : RamEditResult::NoChange;
+	}
+
 	RamEditResult RamBridge::apply(RamBridgeMemory& _mem, const RamEdit& _edit)
 	{
 		switch(_edit.kind)
@@ -374,6 +494,8 @@ namespace md
 			return clearLock(_mem, _edit.pattern, _edit.track, _edit.param, _edit.step);
 		case RamEdit::Kind::SongPattern:
 			return setSongRowPattern(_mem, _edit.row, _edit.pattern);
+		case RamEdit::Kind::Length:
+			return setLength(_mem, _edit.pattern, _edit.value);
 		}
 		return RamEditResult::OutOfRange;
 	}

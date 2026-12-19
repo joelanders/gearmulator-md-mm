@@ -3,6 +3,7 @@
 #include "mdPluginProcessor.h"
 #include "mdLib/mdautomation.h"
 #include "mdLib/mddevice.h"
+#include "mdLib/mdmidiprotocol.h"
 #include "mdLib/mdsysexautomation.h"
 
 #include <algorithm>
@@ -508,6 +509,20 @@ namespace mdJucePlugin
 		sendMidiEvent(static_cast<uint8_t>(0xb0 | channel), static_cast<uint8_t>(md ? 12 + _track % 4 : 3),
 			_muted ? 127 : 0);
 		return true;
+	}
+
+	void Controller::selectPattern(const int _pattern)
+	{
+		if(_pattern < 0 || _pattern > 127)
+			return;
+		const auto body = md::midiProtocol::selectPattern(m_model, _pattern);
+		synthLib::SMidiEvent event(synthLib::MidiEventSource::Editor);
+		event.sysex.push_back(0xf0);
+		event.sysex.insert(event.sysex.end(), body.begin(), body.end());
+		event.sysex.push_back(0xf7);
+		sendMidiEvent(event);
+		// The pattern brings its kit, as a SET STATUS from outside does.
+		requestKitState();
 	}
 
 	int Controller::getLastFirmwareKitValue(

@@ -97,6 +97,14 @@ namespace mdJucePlugin
 			stroke(_g, p, 1.5f);
 		}
 
+		// A launch triangle, pointing right, _h tall.
+		void triangle(juce::Graphics& _g, const float _cx, const float _cy, const float _h)
+		{
+			juce::Path p;
+			p.addTriangle(_cx - _h * 0.35f, _cy - _h / 2, _cx - _h * 0.35f, _cy + _h / 2, _cx + _h * 0.5f, _cy);
+			_g.fillPath(p);
+		}
+
 		// The button that opens a track's choice of lanes and pages: two sliders.
 		void sliders(juce::Graphics& _g, const float _cx, const float _cy)
 		{
@@ -194,6 +202,12 @@ namespace mdJucePlugin
 		constexpr uint32_t g_muteOn = 0xd0a23e;
 		constexpr uint32_t g_soloOn = 0x5d9fd8;
 		constexpr uint32_t g_onText = 0x16181b;
+		constexpr uint32_t g_launchOn = 0x63c46e;	// the machine plays the pattern
+		constexpr uint32_t g_patternCell = 0x1c1f23;
+		// A cued pattern's triangle blinks at this, and while stopped the cue is dropped after the timeout: the
+		// machine takes a pattern at once then.
+		constexpr double g_blinkMilliseconds = 300.0;
+		constexpr double g_cueTimeoutMilliseconds = 1500.0;
 		constexpr double g_muteTimeoutMilliseconds = 1000.0;
 	}
 
@@ -296,6 +310,7 @@ namespace mdJucePlugin
 		{
 			onMouseUp(false);
 			m_model.closeMenu();
+			m_model.closePatterns();
 		}
 		m_open = _open;
 		const auto bridge = m_bridge.lock();
@@ -308,7 +323,7 @@ namespace mdJucePlugin
 				m_board->SetProperty(Rml::PropertyId::Display, Rml::Style::Display::None);
 		}
 		if(const auto bridge = m_bridge.lock())
-			bridge->watchPattern(_open ? md::RamBridge::g_watchPlaying : md::RamBridge::g_watchNone);
+			bridge->watchPattern(_open ? m_model.watchedPattern() : md::RamBridge::g_watchNone);
 		repaint();
 	}
 
@@ -326,10 +341,14 @@ namespace mdJucePlugin
 		if(!m_open || !_bridge)
 			return;
 
-		_bridge->watchPattern(md::RamBridge::g_watchPlaying);
 		bool changed = false;
-
 		const auto play = _bridge->latestPlay();
+		const auto shown = m_model.shownPattern();
+		m_model.setMachinePattern(play.pattern);
+		changed |= m_model.shownPattern() != shown;
+		changed |= tickPatterns(_nowMilliseconds);
+		_bridge->watchPattern(m_model.watchedPattern());
+
 		if(play.clock != m_lastClock)
 		{
 			m_lastClock = play.clock;
@@ -340,7 +359,8 @@ namespace mdJucePlugin
 		m_model.setStep(play.step, playing);
 		changed |= m_model.playStep() != before;
 
-		if(_bridge->latestPattern(m_latest) && m_latest.block != m_lastBlock)
+		// Only the pattern shown: just after another is chosen the bridge still has the last one.
+		if(_bridge->latestPattern(m_latest) && m_latest.block != m_lastBlock && m_model.wants(m_latest))
 		{
 			m_lastBlock = m_latest.block;
 			if(!sameContent(m_latest, m_model.view()))
@@ -435,6 +455,7 @@ namespace mdJucePlugin
 			_g.fillRoundedRectangle(rect(m.scrollThumb()), 1.5f);
 		}
 		paintMenu(_g);
+		paintPatterns(_g);
 	}
 
 	void SequencerView::paintTopBar(juce::Graphics& _g) const
@@ -458,7 +479,7 @@ namespace mdJucePlugin
 		_g.fillRoundedRectangle(play, 4.0f);
 		_g.setColour(rgb(g_bright));
 		const auto c = play.getCentre();
-		if(m.playStep() >= 0)
+		if(m.playing())
 			_g.fillRect(c.x - 4.5f, c.y - 4.5f, 9.0f, 9.0f);
 		else
 		{
@@ -467,12 +488,9 @@ namespace mdJucePlugin
 			_g.fillPath(triangle);
 		}
 
+		paintPatternsBar(_g);
 		if(m.hasView())
-		{
-			text(_g, Model::patternName(m.view().pattern), {180, 0, 36, Model::g_topBar}, 13.0f, rgb(g_text),
-				juce::Justification::centredLeft, true);
-			text(_g, m.kitName(), {220, 0, 150, Model::g_topBar}, 13.0f, rgb(0xaab1bb));
-		}
+			text(_g, m.kitName(), {516, 0, 150, Model::g_topBar}, 13.0f, rgb(0xaab1bb));
 
 		// Song and pattern: only the pattern view exists so far.
 		_g.setColour(rgb(g_well));
@@ -1083,6 +1101,141 @@ namespace mdJucePlugin
 		}
 	}
 
+	// Patterns
+
+	bool SequencerView::tickPatterns(const double _nowMilliseconds)
+	{
+		m_now = _nowMilliseconds;
+		auto changed = false;
+		// Stopped, the machine takes a pattern at once: a cue it did not take is dropped.
+		if(m_model.cued() >= 0 && !m_model.playing() && _nowMilliseconds - m_cuedAt > g_cueTimeoutMilliseconds)
+		{
+			m_model.clearCue();
+			changed = true;
+		}
+		const auto blink = m_model.cued() >= 0 && std::fmod(_nowMilliseconds, 2 * g_blinkMilliseconds)
+			< g_blinkMilliseconds;
+		changed |= blink != m_blink;
+		m_blink = blink;
+		return changed;
+	}
+
+	void SequencerView::launch(const int _pattern)
+	{
+		if(_pattern < 0 || _pattern == m_model.machinePattern())
+			return;
+		m_model.cue(_pattern);
+		m_cuedAt = m_now;
+		m_blink = true;
+		if(m_selectPattern)
+			m_selectPattern(_pattern);
+	}
+
+	// A pattern's triangle: green while the machine plays it, light while it is the machine's, stopped, and blinking
+	// green while cued.
+	juce::Colour SequencerView::launchColour(const int _pattern) const
+	{
+		const auto& m = m_model;
+		if(_pattern == m.machinePattern())
+			return rgb(m.playing() ? g_launchOn : g_soft);
+		if(_pattern == m.cued())
+			return rgb(m_blink ? g_launchOn : g_dim);
+		return rgb(g_dim);
+	}
+
+	void SequencerView::paintPatternsBar(juce::Graphics& _g) const
+	{
+		const auto& m = m_model;
+		const auto& hover = m.hover();
+		const auto shown = m.shownPattern();
+		const auto cy = Model::g_topBar / 2;
+
+		// The pattern shown, one button in two: its triangle plays it, its name opens the patterns.
+		const auto launchButton = rect(m.launchButton());
+		const auto picker = rect(m.patternButton());
+		const auto whole = launchButton.getUnion(picker);
+		_g.setColour(rgb(g_button));
+		_g.fillRoundedRectangle(whole, 4.0f);
+		// A half lit, rounded on its outer side only.
+		const auto half = [&](const juce::Rectangle<float> _r, const bool _left)
+		{
+			juce::Path p;
+			p.addRoundedRectangle(_r.getX(), _r.getY(), _r.getWidth(), _r.getHeight(), 4.0f, 4.0f, _left, !_left, _left,
+				!_left);
+			_g.setColour(rgb(g_tabOn));
+			_g.fillPath(p);
+		};
+		if(hover.kind == HitKind::Launch)
+			half(launchButton, true);
+		if(m.patternsOpen() || hover.kind == HitKind::Patterns)
+			half(picker, false);
+		_g.setColour(rgb(g_bar));
+		_g.fillRect(launchButton.getRight(), whole.getY(), picker.getX() - launchButton.getRight(), whole.getHeight());
+		_g.setColour(shown < 0 ? rgb(g_off) : launchColour(shown));
+		triangle(_g, launchButton.getCentreX() + 1.0f, cy, 9.0f);
+
+		text(_g, shown < 0 ? std::string("-") : Model::patternName(shown), picker.withTrimmedLeft(9.0f), 13.0f,
+			rgb(g_bright), juce::Justification::centredLeft, true);
+		_g.setColour(rgb(g_label));
+		chevron(_g, picker.getRight() - 11.0f, cy, true);
+
+		// The length: a drag up or down sets it.
+		if(m.hasView())
+		{
+			const auto box = rect(m.lengthBox());
+			const auto hot = hover.kind == HitKind::Length;
+			_g.setColour(rgb(hot ? g_tabOn : g_well));
+			_g.fillRoundedRectangle(box, 4.0f);
+			const auto length = m_gesture == Gesture::Length ? m_lengthSent : m.steps();
+			text(_g, std::to_string(length) + " steps", box, 12.5f, rgb(hot ? g_bright : g_text),
+				juce::Justification::centred);
+		}
+
+		// Showing another pattern than the machine's: the machine's, to go back to it.
+		if(const auto follow = m.followButton(); !follow.empty())
+		{
+			const auto r = rect(follow);
+			_g.setColour(rgb(hover.kind == HitKind::Follow ? g_tabOn : g_well));
+			_g.fillRoundedRectangle(r, 4.0f);
+			_g.setColour(launchColour(m.machinePattern()));
+			triangle(_g, r.getX() + 11.0f, cy, 8.0f);
+			text(_g, Model::patternName(m.machinePattern()), r.withTrimmedLeft(19.0f), 12.5f,
+				rgb(hover.kind == HitKind::Follow ? g_bright : g_text), juce::Justification::centredLeft);
+		}
+	}
+
+	void SequencerView::paintPatterns(juce::Graphics& _g) const
+	{
+		const auto& m = m_model;
+		if(!m.patternsOpen())
+			return;
+		const auto r = rect(m.patternsRect());
+		juce::DropShadow(juce::Colours::black.withAlpha(0.5f), 28, {0, 10}).drawForRectangle(_g, r.toNearestInt());
+		_g.setColour(rgb(g_menu));
+		_g.fillRoundedRectangle(r, 6.0f);
+		_g.setColour(rgb(g_menuEdge));
+		_g.drawRoundedRectangle(r.reduced(0.5f), 6.0f, 1.0f);
+		textAt(_g, "Patterns", r.getX() + Model::g_menuPad + 6.0f, r.getY() + Model::g_menuPad + 14.0f, 12.0f,
+			rgb(g_bright));
+
+		const auto& hover = m.hover();
+		for(int p = 0; p < Model::g_patterns; ++p)
+		{
+			const auto cell = m.patternCell(p);
+			const auto c = rect(cell);
+			const auto shown = p == m.shownPattern();
+			const auto hot = (hover.kind == HitKind::PatternCell || hover.kind == HitKind::PatternLaunch)
+				&& hover.pattern == p;
+			_g.setColour(rgb(shown ? g_toggleOn : hot ? g_menuHover : g_patternCell));
+			_g.fillRoundedRectangle(c, 3.0f);
+			const auto launchHot = hot && hover.kind == HitKind::PatternLaunch;
+			_g.setColour(launchHot ? rgb(g_bright) : launchColour(p));
+			triangle(_g, c.getX() + Model::g_patternLaunch / 2 + 1.0f, c.getCentreY(), 7.0f);
+			text(_g, Model::patternName(p), c.withTrimmedLeft(Model::g_patternLaunch - 1.0f), 11.5f,
+				rgb(shown || (hot && !launchHot) ? g_bright : g_label), juce::Justification::centred);
+		}
+	}
+
 	bool SequencerView::pointerToBoard(const Rml::Event& _event, float& _x, float& _y) const
 	{
 		if(!m_canvas)
@@ -1119,7 +1272,8 @@ namespace mdJucePlugin
 
 	void SequencerView::onScroll(Rml::Event& _event)
 	{
-		if(!m_canvas || m_model.menuOpen() || m_gesture != Gesture::None || m_model.maxScroll() <= 0)
+		if(!m_canvas || m_model.menuOpen() || m_model.patternsOpen() || m_gesture != Gesture::None
+			|| m_model.maxScroll() <= 0)
 			return;
 		const auto size = m_canvas->GetBox().GetSize(Rml::BoxArea::Content);
 		if(size.x <= 0)
@@ -1157,7 +1311,30 @@ namespace mdJucePlugin
 		{
 		case HitKind::MenuOutside:
 			m_model.closeMenu();
+			m_model.closePatterns();
 			m_model.setHover({});
+			break;
+		case HitKind::Launch:
+		case HitKind::PatternLaunch:
+			launch(hit.pattern);
+			break;
+		case HitKind::Patterns:
+			m_model.openPatterns();
+			m_model.setHover({});
+			break;
+		case HitKind::Follow:
+		case HitKind::PatternCell:
+			m_model.showPattern(hit.pattern);
+			m_model.setHover({});
+			if(const auto bridge = m_bridge.lock())
+				bridge->watchPattern(m_model.watchedPattern());
+			break;
+		case HitKind::Length:
+			// Up or down, a step at a time.
+			m_gesture = Gesture::Length;
+			m_lengthStart = m_model.steps();
+			m_lengthSent = m_lengthStart;
+			m_model.setHover(hit);
 			break;
 		case HitKind::MenuToggle:
 			m_model.chooseParam(hit.param);
@@ -1165,7 +1342,7 @@ namespace mdJucePlugin
 		case HitKind::MenuInside:
 			break;
 		case HitKind::PlayButton:
-			m_transport = m_model.playStep() >= 0 ? md::PanelControl::Stop : md::PanelControl::Play;
+			m_transport = m_model.playing() ? md::PanelControl::Stop : md::PanelControl::Play;
 			m_gesture = Gesture::Transport;
 			if(m_press)
 				m_press(m_transport, true);
@@ -1333,6 +1510,18 @@ namespace mdJucePlugin
 			repaint();
 			break;
 		}
+		case Gesture::Length:
+		{
+			const auto perStep = Model::g_lengthDrag * (fine ? 4.0f : 1.0f);
+			const auto delta = static_cast<int>(std::lround((m_downY - y) / perStep));
+			const auto edit = m_model.lengthEdit(m_lengthStart + delta);
+			if(edit.value == m_lengthSent)
+				break;
+			submit(edit);
+			m_lengthSent = edit.value;
+			repaint();
+			break;
+		}
 		case Gesture::Transport:
 		case Gesture::None:
 			break;
@@ -1373,6 +1562,10 @@ namespace mdJucePlugin
 		case Gesture::Lane:
 			m_plan.clear();
 			m_sent.clear();
+			m_model.setHover({});
+			repaint();
+			break;
+		case Gesture::Length:
 			m_model.setHover({});
 			repaint();
 			break;

@@ -14,11 +14,11 @@ namespace mdJucePlugin
 {
 	struct MachineInfo;
 
-	// The pattern board: a plugin-native view of the pattern being played, drawn over the hardware panel. A top bar, then
-	// the tracks as rows, each trig a one-step cell. A track can be opened to show what is chosen for it: parameters as
-	// lanes under its row, with the value each trig plays and, at the lane's end, a slider with the parameter's name
-	// and value; and pages of sliders, four by two as the machine's knobs are, in the column on the right beside the row
-	// and its lanes. It reads and edits the pattern through md::RamBridge.
+	// The pattern board: a plugin-native view of a pattern, the one being played unless another is chosen, drawn over
+	// the hardware panel. A top bar, then the tracks as rows, each trig a one-step cell. A track can be opened to show
+	// what is chosen for it: parameters as lanes under its row, with the value each trig plays and, at the lane's end, a
+	// slider with the parameter's name and value; and pages of sliders, four by two as the machine's knobs are, in the
+	// column on the right beside the row and its lanes. It reads and edits the pattern through md::RamBridge.
 	//
 	// There is no selected track. The selection is a set of trigs on any tracks, plus tracks picked by name, and either
 	// may be empty; an edit on a selected track reaches every selected track. A click picks a trig, cmd/ctrl-click adds
@@ -58,6 +58,16 @@ namespace mdJucePlugin
 		static constexpr float g_menuRow = 20.0f;
 		static constexpr int g_menuColumnsPerRow = 4;
 
+		// The patterns, A01 to H16: a bank to a row, sixteen cells across in fours.
+		static constexpr int g_patterns = 128;
+		static constexpr int g_patternColumns = 16;
+		static constexpr float g_patternCellWidth = 36.0f;
+		static constexpr float g_patternCellHeight = 22.0f;
+		static constexpr float g_patternGap = 2.0f;
+		static constexpr float g_patternGroupGap = 6.0f;	// after every four
+		static constexpr float g_patternLaunch = 13.0f;	// a cell's triangle, at its left
+		static constexpr float g_lengthDrag = 4.0f;	// a step of length, dragging up or down
+
 		struct Rect
 		{
 			float x = 0, y = 0, w = 0, h = 0;
@@ -84,7 +94,13 @@ namespace mdJucePlugin
 			Note,		// a step in the notes lane, at a note (param), with or without the trig's note there
 			MenuOutside,	// anywhere outside the open menu: closes it
 			MenuInside,		// in the menu, on nothing in particular
-			MenuToggle		// in the menu: a parameter's row, its lane
+			MenuToggle,		// in the menu: a parameter's row, its lane
+			Launch,		// the triangle by the pattern's name: the machine plays the pattern shown
+			Patterns,	// the pattern's name: opens the patterns
+			Follow,		// the machine's pattern, while the board shows another: shows it, and follows it again
+			Length,		// the pattern's length: a drag sets it
+			PatternCell,	// in the patterns: a pattern's name, to show it
+			PatternLaunch	// in the patterns: its triangle, to play it
 		};
 
 		// The ruler's row stands for every track: Fold, Choice and Page there have track -1.
@@ -96,10 +112,12 @@ namespace mdJucePlugin
 			int param = -1;
 			int group = -1;		// Page
 			float bottom = 0;	// Choice: where a menu opened from here goes
+			int pattern = -1;	// Launch, Follow, PatternCell, PatternLaunch
 
 			bool operator==(const Hit& _o) const
 			{
-				return kind == _o.kind && track == _o.track && step == _o.step && param == _o.param && group == _o.group;
+				return kind == _o.kind && track == _o.track && step == _o.step && param == _o.param && group == _o.group
+					&& pattern == _o.pattern;
 			}
 			bool operator!=(const Hit& _o) const { return !(*this == _o); }
 		};
@@ -201,7 +219,32 @@ namespace mdJucePlugin
 		const md::RamPatternView& view() const { return m_view; }
 		bool hasView() const { return m_view.pattern >= 0; }
 		void setStep(const int _step, const bool _playing) { m_step = _step; m_playing = _playing; }
-		int playStep() const { return m_playing ? m_step : -1; }
+		int playStep() const;	// on the pattern shown, while the machine plays it
+		bool playing() const { return m_playing; }
+
+		// Patterns. The board shows the machine's pattern and follows it as it changes, until another is chosen;
+		// choosing the machine's own again, or the machine coming to the one shown, follows it again. A pattern
+		// launched is sent to the machine, which takes it at once while stopped and at the playing pattern's end while
+		// playing; until then it is cued.
+		void setMachinePattern(int _pattern);
+		int machinePattern() const { return m_machinePattern; }
+		int shownPattern() const { return m_follow ? m_machinePattern : m_shownPattern; }	// -1 until known
+		bool following() const { return m_follow; }
+		void showPattern(int _pattern);
+		int watchedPattern() const;	// for md::RamBridge::watchPattern
+		bool wants(const md::RamPatternView& _view) const { return _view.pattern == shownPattern(); }
+		void cue(int _pattern);
+		void clearCue() { m_cued = -1; }
+		int cued() const { return m_cued; }
+		void openPatterns();
+		void closePatterns() { m_patternsOpen = false; }
+		bool patternsOpen() const { return m_patternsOpen; }
+		Rect launchButton() const { return {176.0f, 10.0f, 24.0f, 24.0f}; }
+		Rect patternButton() const { return {201.0f, 10.0f, 53.0f, 24.0f}; }	// one button with the launch
+		Rect lengthBox() const { return {258.0f, 10.0f, 62.0f, 24.0f}; }
+		Rect followButton() const;	// empty while following
+		Rect patternsRect() const;
+		Rect patternCell(int _pattern) const;
 
 		// Pattern content.
 		int steps() const;	// the pattern's length, 1 to 64
@@ -375,6 +418,7 @@ namespace mdJucePlugin
 		// A lock goes on a step with a trig only, as on the machine.
 		std::optional<md::RamEdit> lockEdit(int _track, int _step, int _param, int _value) const;
 		std::optional<md::RamEdit> unlockEdit(int _track, int _step, int _param) const;
+		md::RamEdit lengthEdit(int _length) const;	// for the pattern shown, kept to what the machine takes
 
 		static std::string paramName(md::MachineModel _model, int _param);
 		static std::string patternName(int _pattern);
@@ -390,6 +434,8 @@ namespace mdJucePlugin
 		const MachineInfo* machine(int _track) const;
 		std::vector<uint8_t> shown(int _track, const std::vector<uint8_t>& _params) const;
 		std::vector<MenuColumn> menuLayout(Rect& _rect) const;
+		Hit patternsBarHit(float _x, float _y) const;
+		Hit patternsHit(float _x, float _y) const;
 		void relayout();
 		void choose(std::vector<uint8_t> TrackView::*_list, int _item, bool _add, const std::function<bool(int)>& _has);
 		std::vector<Page> layPages(int _track) const;	// from the track's top
@@ -406,6 +452,11 @@ namespace mdJucePlugin
 		md::RamPatternView m_view;
 		int m_step = -1;
 		bool m_playing = false;
+		int m_machinePattern = -1;
+		int m_shownPattern = -1;
+		bool m_follow = true;
+		int m_cued = -1;
+		bool m_patternsOpen = false;
 
 		std::vector<Trig> m_picked;	// sorted
 		std::vector<int> m_pickedTracks;	// sorted

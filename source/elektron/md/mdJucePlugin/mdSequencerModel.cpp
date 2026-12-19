@@ -103,8 +103,8 @@ namespace mdJucePlugin
 		{
 			// Trigs removed since, here or on the machine, leave the selection.
 			m_picked.erase(std::remove_if(m_picked.begin(), m_picked.end(),
-				[this](const Trig& _t) { return !trig(_t.track, _t.step); }), m_picked.end());
-			if(m_anchor && !trig(m_anchor->track, m_anchor->step))
+				[this](const Trig& _t) { return !trig(_t.track, _t.step) || _t.step >= steps(); }), m_picked.end());
+			if(m_anchor && (!trig(m_anchor->track, m_anchor->step) || m_anchor->step >= steps()))
 				m_anchor.reset();
 		}
 		if(m_mutesPending && m_view.mutes == wantedMutes())
@@ -668,6 +668,7 @@ namespace mdJucePlugin
 		if(_track < -1 || _track >= m_tracks)
 			return;
 		m_menu = Menu{_track, _bottom, _right};
+		m_patternsOpen = false;
 	}
 
 	std::vector<int> SequencerModel::menuTracks() const
@@ -1362,12 +1363,17 @@ namespace mdJucePlugin
 			return hit;
 		}
 
+		if(m_patternsOpen)
+			return patternsHit(_x, _y);
+
 		if(_y < g_topBar)
 		{
 			if(playButton().contains(_x, _y))
 				hit.kind = HitKind::PlayButton;
 			else if(panelButton().contains(_x, _y))
 				hit.kind = HitKind::PanelButton;
+			else
+				hit = patternsBarHit(_x, _y);
 			return hit;
 		}
 		if(_y >= m_height || !hasView())
@@ -1492,6 +1498,129 @@ namespace mdJucePlugin
 		return hit;
 	}
 
+	// Patterns
+
+	int SequencerModel::playStep() const
+	{
+		// Unknown, the machine's pattern is taken to be the one shown.
+		if(!m_playing || (m_machinePattern >= 0 && (m_view.pattern != m_machinePattern || !m_follow)))
+			return -1;
+		return m_step;
+	}
+
+	void SequencerModel::setMachinePattern(const int _pattern)
+	{
+		if(_pattern == m_machinePattern || _pattern < 0 || _pattern >= g_patterns)
+			return;
+		// A cue is reached, or put aside by a pattern chosen on the machine.
+		if(m_machinePattern >= 0)
+			m_cued = -1;
+		m_machinePattern = _pattern;
+		if(_pattern == m_shownPattern)
+			m_follow = true;
+		if(m_follow)
+			m_shownPattern = _pattern;
+	}
+
+	void SequencerModel::showPattern(const int _pattern)
+	{
+		if(_pattern < 0 || _pattern >= g_patterns)
+			return;
+		m_shownPattern = _pattern;
+		m_follow = _pattern == m_machinePattern;
+		m_patternsOpen = false;
+	}
+
+	int SequencerModel::watchedPattern() const
+	{
+		return m_follow || m_shownPattern < 0 ? md::RamBridge::g_watchPlaying : m_shownPattern;
+	}
+
+	void SequencerModel::cue(const int _pattern)
+	{
+		if(_pattern < 0 || _pattern >= g_patterns)
+			return;
+		m_cued = _pattern == m_machinePattern ? -1 : _pattern;
+	}
+
+	void SequencerModel::openPatterns()
+	{
+		m_patternsOpen = true;
+		m_menu.reset();
+	}
+
+	SequencerModel::Rect SequencerModel::followButton() const
+	{
+		if(m_follow || m_machinePattern < 0)
+			return {};
+		return {324.0f, 10.0f, 52.0f, 24.0f};
+	}
+
+	SequencerModel::Rect SequencerModel::patternsRect() const
+	{
+		const auto groups = static_cast<float>(g_patternColumns / 4 - 1);
+		const auto width = 2 * g_menuPad + g_patternCellWidth * g_patternColumns + g_patternGap * (g_patternColumns - 1)
+			+ g_patternGroupGap * groups;
+		const auto rows = static_cast<float>(g_patterns / g_patternColumns);
+		const auto height = 2 * g_menuPad + g_menuTitle + g_patternCellHeight * rows + g_patternGap * (rows - 1);
+		const auto left = std::max(8.0f, std::min(launchButton().x - g_menuPad, m_width - width - 8.0f));
+		return {left, g_topBar + 2.0f, width, height};
+	}
+
+	SequencerModel::Rect SequencerModel::patternCell(const int _pattern) const
+	{
+		if(_pattern < 0 || _pattern >= g_patterns)
+			return {};
+		const auto r = patternsRect();
+		const auto column = _pattern % g_patternColumns;
+		const auto row = static_cast<float>(_pattern / g_patternColumns);
+		const auto x = r.x + g_menuPad + static_cast<float>(column) * (g_patternCellWidth + g_patternGap)
+			+ static_cast<float>(column / 4) * g_patternGroupGap;
+		const auto y = r.y + g_menuPad + g_menuTitle + row * (g_patternCellHeight + g_patternGap);
+		return {x, y, g_patternCellWidth, g_patternCellHeight};
+	}
+
+	SequencerModel::Hit SequencerModel::patternsBarHit(const float _x, const float _y) const
+	{
+		Hit hit;
+		if(launchButton().contains(_x, _y) && shownPattern() >= 0)
+		{
+			hit.kind = HitKind::Launch;
+			hit.pattern = shownPattern();
+		}
+		else if(patternButton().contains(_x, _y))
+			hit.kind = HitKind::Patterns;
+		else if(lengthBox().contains(_x, _y) && hasView())
+			hit.kind = HitKind::Length;
+		else if(followButton().contains(_x, _y))
+		{
+			hit.kind = HitKind::Follow;
+			hit.pattern = m_machinePattern;
+		}
+		return hit;
+	}
+
+	SequencerModel::Hit SequencerModel::patternsHit(const float _x, const float _y) const
+	{
+		Hit hit;
+		if(!patternsRect().contains(_x, _y))
+		{
+			hit.kind = HitKind::MenuOutside;
+			return hit;
+		}
+		hit.kind = HitKind::MenuInside;
+		for(int p = 0; p < g_patterns; ++p)
+		{
+			const auto cell = patternCell(p);
+			if(!cell.contains(_x, _y))
+				continue;
+			hit.kind = _x < cell.x + g_patternLaunch ? HitKind::PatternLaunch : HitKind::PatternCell;
+			hit.pattern = p;
+			break;
+		}
+		return hit;
+	}
+
 	// Edits
 
 	md::RamEdit SequencerModel::trigEdit(const int _track, const int _step, const bool _on) const
@@ -1539,6 +1668,15 @@ namespace mdJucePlugin
 		edit.track = static_cast<uint8_t>(_track);
 		edit.step = static_cast<uint8_t>(_step);
 		edit.param = static_cast<uint8_t>(_param);
+		return edit;
+	}
+
+	md::RamEdit SequencerModel::lengthEdit(const int _length) const
+	{
+		md::RamEdit edit;
+		edit.kind = md::RamEdit::Kind::Length;
+		edit.pattern = static_cast<uint8_t>(std::max(m_view.pattern, 0));
+		edit.value = static_cast<uint8_t>(std::clamp(_length, md::RamBridge::g_minLength, m_layout.steps));
 		return edit;
 	}
 

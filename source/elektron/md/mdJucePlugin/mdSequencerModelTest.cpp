@@ -1,5 +1,5 @@
 // mdJucePlugin::SequencerModel: the pattern board's selection across tracks, open tracks and their layout, the menu that
-// chooses what they show, hit testing, values and the edits it plans, for both machines.
+// chooses what they show, hit testing, values and the edits it plans, and the patterns it shows, for both machines.
 #include "mdSequencerModel.h"
 
 #include <algorithm>
@@ -573,6 +573,140 @@ namespace
 		m.settleMutes();
 		require(!m.muted(9) && !m.mutesPending(), "settled to the machine's");
 	}
+
+	// Patterns: the top bar's launch triangle, pattern button, length and the way back to the machine's pattern, each
+	// in the pattern area between the play button and the song and pattern tabs; the popup of all 128; which pattern
+	// the board shows and when it follows the machine's; cues; and the length edit.
+	void testPatterns(const md::MachineModel _model)
+	{
+		SequencerModel m(_model, g_width, g_height);
+		const auto overlap = [](const SequencerModel::Rect& _a, const SequencerModel::Rect& _b)
+		{
+			return _a.x < _b.right() && _b.x < _a.right() && _a.y < _b.bottom() && _b.y < _a.bottom();
+		};
+
+		// Nothing known yet: the board waits for the machine's pattern.
+		require(m.shownPattern() == -1 && m.following() && m.watchedPattern() == md::RamBridge::g_watchPlaying,
+			"unknown pattern");
+		require(centreHit(m, m.launchButton()).kind == HitKind::None, "no launch without a pattern");
+		require(centreHit(m, m.patternButton()).kind == HitKind::Patterns, "the pattern button without a view");
+		require(centreHit(m, m.lengthBox()).kind == HitKind::None, "no length without a view");
+
+		m.setMachinePattern(18);
+		auto view = busyView();
+		require(m.wants(view) && !m.wants(makeView(5, 16)), "the board takes the machine's pattern only");
+		m.setView(view);
+		m.setStep(3, true);
+		require(m.shownPattern() == 18 && m.following() && m.playStep() == 3 && m.playing(), "following B03");
+		require(m.followButton().empty(), "no way back while following");
+
+		const std::vector<SequencerModel::Rect> bar{m.launchButton(), m.patternButton(), m.lengthBox()};
+		for(size_t i = 0; i < bar.size(); ++i)
+		{
+			const auto& r = bar[i];
+			require(r.x >= m.playButton().right() + 8.0f && r.right() <= 380.0f && r.y >= 0
+				&& r.bottom() <= SequencerModel::g_topBar, "pattern controls stay in the pattern area");
+			for(size_t j = i + 1; j < bar.size(); ++j)
+				require(!overlap(r, bar[j]), "pattern controls overlap");
+		}
+		auto hit = centreHit(m, m.launchButton());
+		require(hit.kind == HitKind::Launch && hit.pattern == 18, "launch hit");
+		require(centreHit(m, m.lengthBox()).kind == HitKind::Length, "length hit");
+
+		// Another pattern shown: the board stops following and watches it, and offers the machine's.
+		m.showPattern(5);
+		require(m.shownPattern() == 5 && !m.following() && m.watchedPattern() == 5 && !m.wants(view)
+			&& m.wants(makeView(5, 16)), "showing A06");
+		require(m.playStep() == -1 && m.playing(), "no playhead on a pattern the machine does not play");
+		const auto follow = m.followButton();
+		require(!follow.empty() && follow.right() <= 380.0f && !overlap(follow, m.lengthBox()), "the way back");
+		hit = centreHit(m, follow);
+		require(hit.kind == HitKind::Follow && hit.pattern == 18, "follow hit");
+		m.setView(makeView(5, 16));
+		require(m.playStep() == -1 && centreHit(m, m.launchButton()).pattern == 5, "launch plays the pattern shown");
+
+		// The machine moves on: the board stays, until the machine comes to the pattern shown.
+		m.setMachinePattern(19);
+		require(m.shownPattern() == 5 && !m.following(), "the machine moved on");
+		m.setMachinePattern(5);
+		require(m.shownPattern() == 5 && m.following() && m.playStep() == 3, "the machine came to it: following");
+		m.setMachinePattern(6);
+		require(m.shownPattern() == 6 && m.watchedPattern() == md::RamBridge::g_watchPlaying, "following on");
+		// Choosing the machine's own pattern follows it again.
+		m.showPattern(7);
+		m.showPattern(6);
+		require(m.following(), "the machine's pattern chosen: following");
+
+		// Cues: until the machine takes the pattern or another, and none for its own.
+		m.cue(9);
+		require(m.cued() == 9, "cued");
+		m.setMachinePattern(9);
+		require(m.cued() == -1, "the cue reached");
+		m.cue(9);
+		require(m.cued() == -1, "no cue for the machine's pattern");
+		m.cue(10);
+		m.setMachinePattern(11);
+		require(m.cued() == -1, "another pattern chosen on the machine drops the cue");
+
+		// The popup: sixteen to a bank's row, in fours, under the pattern button and on the board.
+		m.openMenu(0, 100.0f, true);
+		m.openPatterns();
+		require(m.patternsOpen() && !m.menuOpen(), "the patterns close the menu");
+		const auto r = m.patternsRect();
+		require(r.x >= 0 && r.right() <= m.width() && r.y >= SequencerModel::g_topBar && r.bottom() <= m.height(),
+			"the patterns fit the board");
+		for(int p = 0; p < SequencerModel::g_patterns; ++p)
+		{
+			const auto c = m.patternCell(p);
+			require(c.x >= r.x && c.right() <= r.right() && c.y >= r.y && c.bottom() <= r.bottom(),
+				"cell in the popup");
+			if(p % SequencerModel::g_patternColumns != 0)
+			{
+				const auto left = m.patternCell(p - 1);
+				const auto gap = c.x - left.right();
+				const auto group = p % 4 == 0;
+				require(c.y == left.y && gap == SequencerModel::g_patternGap
+					+ (group ? SequencerModel::g_patternGroupGap : 0.0f), "cells in fours");
+			}
+			if(p >= SequencerModel::g_patternColumns)
+				require(c.x == m.patternCell(p - SequencerModel::g_patternColumns).x
+					&& c.y > m.patternCell(p - SequencerModel::g_patternColumns).bottom(), "banks in rows");
+			hit = m.hitTest(c.x + SequencerModel::g_patternLaunch + 4.0f, c.y + c.h / 2);
+			require(hit.kind == HitKind::PatternCell && hit.pattern == p, "cell hit " + SequencerModel::patternName(p));
+			hit = m.hitTest(c.x + 3.0f, c.y + c.h / 2);
+			require(hit.kind == HitKind::PatternLaunch && hit.pattern == p,
+				"launch hit " + SequencerModel::patternName(p));
+		}
+		require(SequencerModel::patternName(127) == "H16" && m.patternCell(127).right() > m.patternCell(126).right()
+			&& m.patternCell(127).y > m.patternCell(15).y, "H16 at the bottom right");
+		require(m.hitTest(r.x + 2.0f, r.y + 2.0f).kind == HitKind::MenuInside, "inside the popup, on no cell");
+		require(m.hitTest(r.x - 4.0f, r.y + 20.0f).kind == HitKind::MenuOutside
+			&& centreHit(m, m.patternButton()).kind == HitKind::MenuOutside, "outside the popup");
+		m.showPattern(40);
+		require(!m.patternsOpen() && m.shownPattern() == 40 && !m.following(), "a pattern chosen closes the popup");
+		m.openPatterns();
+		m.openMenu(0, 100.0f, true);
+		require(!m.patternsOpen(), "the menu closes the patterns");
+		m.closeMenu();
+
+		// Length: the pattern shown, kept from 2 to the machine's 64.
+		m.setMachinePattern(40);
+		m.setView(makeView(40, 16));
+		auto edit = m.lengthEdit(48);
+		require(edit.kind == md::RamEdit::Kind::Length && edit.pattern == 40 && edit.value == 48, "length edit");
+		require(m.lengthEdit(1).value == 2 && m.lengthEdit(99).value == 64, "length kept to what the machine takes");
+
+		// A shorter pattern drops the picked trigs past its end.
+		auto longer = makeView(40, 32);
+		longer.trigs[0] = 1ull << 4 | 1ull << 20;
+		m.setView(longer);
+		m.clickCell(0, 20, false, false);
+		m.clickCell(0, 4, true, false);
+		require(m.picked().size() == 2, "two picked");
+		longer.length = 16;
+		m.setView(longer);
+		require(m.picked() == trigs({{0, 4}}), "the trig past the end left the selection");
+	}
 }
 
 int main()
@@ -586,6 +720,8 @@ int main()
 		testMenu();
 		testEdits();
 		testMonomachine();
+		testPatterns(md::MachineModel::Machinedrum);
+		testPatterns(md::MachineModel::Monomachine);
 		std::cout << "mdSequencerModelTest: PASS\n";
 		return 0;
 	}
