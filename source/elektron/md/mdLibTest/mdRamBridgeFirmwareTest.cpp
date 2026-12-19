@@ -5,8 +5,15 @@
 //   pattern bytes;
 // - deleting a trig that holds locks, from the panel and through the bridge, leaves identical pattern bytes;
 // - while playing, a trig added two steps ahead is heard and a step locked to volume 0 is silent;
-// - edits submitted from another thread while the machine runs match a plain model of the same rules.
+// - edits submitted from another thread while the machine runs match a plain model of the same rules;
+// - accent, slide and swing (MD: the pattern-wide masks, their ALL switches and each track's own), the amounts, the
+//   MD's scale setup and the MM's off trigs, single trig types and notes, made on the panel and through the bridge,
+//   leave identical pattern bytes;
+// - an accented step plays louder, a swung step plays late, and an MM off trig ends a held note;
+// - tempo, machine and kit by SysEx: the tempo and kit take at once, an assigned machine plays, while a machine id
+//   written into the working kit does not change the sound.
 #include "mdLib/mddevice.h"
+#include "mdLib/mdmidiprotocol.h"
 #include "mdLib/mdpanel.h"
 #include "mdLib/mdromloader.h"
 #include "baseLib/filesystem.h"
@@ -15,6 +22,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <map>
@@ -153,6 +161,8 @@ namespace
 				p = std::max(p, std::fabs(m_audio[i]));
 			return p;
 		}
+
+		const std::vector<float>& audio() const { return m_audio; }
 
 	private:
 		md::PanelPacket packet(const PanelControl _control) const
@@ -445,6 +455,663 @@ namespace
 		_machine.turn(PanelEncoder::DataEntryA, -turn);
 	}
 
+	// Accent, slide, swing, scale, MM trig blocks and notes; tempo, machine and kit by SysEx.
+
+	size_t ms(const int _ms)
+	{
+		return static_cast<size_t>(_ms * md::g_samplerate / 1000);
+	}
+
+	std::string firstDiffs(const std::vector<uint8_t>& _a, const std::vector<uint8_t>& _b)
+	{
+		std::string out;
+		int n = 0;
+		for(size_t i = 0; i < std::min(_a.size(), _b.size()) && n < 8; ++i)
+		{
+			if(_a[i] == _b[i])
+				continue;
+			char text[32];
+			std::snprintf(text, sizeof(text), " +%zx:%02x/%02x", i, _a[i], _b[i]);
+			out += text;
+			++n;
+		}
+		if(_a.size() != _b.size())
+			out += " (sizes differ)";
+		return out;
+	}
+
+	md::RamEdit fieldEdit(const md::RamEdit::Kind _kind, const int _track, const int _step, const int _param,
+		const int _value, const bool _on = true)
+	{
+		auto e = edit(_kind, _track, _step);
+		e.param = static_cast<uint8_t>(_param);
+		e.value = static_cast<uint8_t>(_value);
+		e.on = _on;
+		return e;
+	}
+
+	bool flagBit(Machine& _m, const int _track, const int _step, const md::RamFlag _flag)
+	{
+		static md::RamPatternView view;
+		auto mem = _m.memory();
+		_m.bridge().readPattern(mem, 0, view);
+		const auto f = static_cast<size_t>(_flag);
+		const auto mask = _track == md::RamEdit::g_allTracks ? view.flagsAll[f]
+			: view.flags[f][static_cast<size_t>(_track)];
+		return mask >> _step & 1;
+	}
+
+	void submitAll(Machine& _m, const std::vector<md::RamEdit>& _edits)
+	{
+		auto& bridge = _m.bridge();
+		const auto refused = bridge.refusedCount();
+		for(const auto& e : _edits)
+			_m.submit(e);
+		_m.render(512);
+		require(bridge.refusedCount() == refused, "an edit was refused");
+	}
+
+	template<typename T> void sendSysex(Machine& _m, const T& _body)
+	{
+		synthLib::SMidiEvent e(synthLib::MidiEventSource::Host);
+		e.sysex.push_back(0xf0);
+		e.sysex.insert(e.sysex.end(), _body.begin(), _body.end());
+		e.sysex.push_back(0xf7);
+		require(_m.hardware().sendMidi(e), "SysEx rejected");
+		_m.seconds(0.3);
+	}
+
+	std::vector<uint8_t> command(const md::MachineModel _model, const std::initializer_list<uint8_t> _args)
+	{
+		const uint8_t product = _model == md::MachineModel::Monomachine ? 3 : 2;
+		std::vector<uint8_t> body{0x00, 0x20, 0x3c, product, 0x00};
+		body.insert(body.end(), _args.begin(), _args.end());
+		return body;
+	}
+
+	// Pattern 1 emptied through the bridge: no trigs and no locks, and on the MM none of the other trig blocks a sound
+	// track plays either.
+	void clearPattern(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		const auto& l = bridge.layout();
+		static md::RamPatternView view;
+		bridge.readPattern(mem, 0, view);
+		for(int t = 0; t < l.tracks; ++t)
+			for(int s = 0; s < 64; ++s)
+				if(view.trigs[static_cast<size_t>(t)] >> s & 1)
+					bridge.setTrig(mem, 0, t, s, false);
+		bridge.readPattern(mem, 0, view);
+		for(int r = view.rowCount - 1; r >= 0; --r)
+		{
+			const auto& row = view.rows[static_cast<size_t>(r)];
+			for(int s = 0; s < 64; ++s)
+				if(row.values[static_cast<size_t>(s)] != 0xff)
+					bridge.clearLock(mem, 0, row.track, row.param, s);
+		}
+		if(_m.model() == md::MachineModel::Monomachine)
+		{
+			for(const auto block : {md::RamMmTrig::Filter, md::RamMmTrig::Lfo, md::RamMmTrig::Off, md::RamMmTrig::Note})
+				for(int t = 0; t < l.tracks; ++t)
+					for(int s = 0; s < 64; ++s)
+						bridge.setMmTrig(mem, 0, t, s, block, false);
+		}
+		bridge.readPattern(mem, 0, view);
+		require(view.rowCount == 0 && view.trigs == decltype(view.trigs){}, "pattern 1 not emptied");
+	}
+
+	// The panel's accent, slide and swing screens, then the same through the bridge: identical bytes. In each screen a
+	// trig key flips a step of the page shown, in the pattern-wide mask while ALL shows, else in the current track's;
+	// Right turns ALL off; Up raises the amount, accent by a level of 16 and swing by 1%.
+	void testMdFlagsPanel(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		using Kind = md::RamEdit::Kind;
+		constexpr auto all = md::RamEdit::g_allTracks;
+		constexpr int accent = static_cast<int>(md::RamFlag::Accent);
+		constexpr int slide = static_cast<int>(md::RamFlag::Slide);
+		constexpr int swing = static_cast<int>(md::RamFlag::Swing);
+		const auto original = bridge.readPatternBytes(mem, 0);
+		bridge.setScale(mem, 0, 3);
+		const auto start = bridge.readPatternBytes(mem, 0);
+		static md::RamPatternView view;
+		bridge.readPattern(mem, 0, view);
+		require(view.flagsAllOn == 7, "expected ALL on for every flag");
+		const int level = view.accentAmount >> 3;
+		require(md::RamBridge::mdAccentValue(level) == view.accentAmount && level + 3 <= 15 && view.swing + 7 <= 80,
+			"pattern 1 amounts do not suit the script");
+		const std::vector<md::RamEdit> edits{
+			fieldEdit(Kind::Flag, all, 1, accent, 0, !flagBit(_m, all, 1, md::RamFlag::Accent)),
+			fieldEdit(Kind::FlagAll, 0, 0, accent, 0, false),
+			fieldEdit(Kind::Flag, 2, 5, accent, 0, !flagBit(_m, 2, 5, md::RamFlag::Accent)),
+			fieldEdit(Kind::AccentAmount, 0, 0, 0, md::RamBridge::mdAccentValue(level + 3)),
+			fieldEdit(Kind::Flag, all, 32, slide, 0, !flagBit(_m, all, 32, md::RamFlag::Slide)),
+			fieldEdit(Kind::FlagAll, 0, 0, slide, 0, false),
+			fieldEdit(Kind::Flag, 2, 35, slide, 0, !flagBit(_m, 2, 35, md::RamFlag::Slide)),
+			fieldEdit(Kind::Swing, 0, 0, 0, view.swing + 7),
+			fieldEdit(Kind::FlagAll, 0, 0, swing, 0, false),
+			fieldEdit(Kind::Flag, 2, 33, swing, 0, !flagBit(_m, 2, 33, md::RamFlag::Swing))};
+
+		_m.press(PanelControl::Record);
+		_m.hold(PanelControl::Function); _m.press(PanelControl::Trigger3); _m.release();	// track 3
+		_m.hold(PanelControl::Function); _m.press(PanelControl::BankB); _m.release();		// accent
+		_m.press(PanelControl::Trigger2);
+		_m.press(PanelControl::Right);
+		_m.press(PanelControl::Trigger6);
+		for(int i = 0; i < 3; ++i)
+			_m.press(PanelControl::Up);
+		_m.press(PanelControl::Exit);
+		_m.press(PanelControl::Scale);
+		_m.press(PanelControl::Scale);														// page 3
+		_m.hold(PanelControl::Function); _m.press(PanelControl::BankD); _m.release();		// slide
+		_m.press(PanelControl::Trigger1);
+		_m.press(PanelControl::Right);
+		_m.press(PanelControl::Trigger4);
+		_m.press(PanelControl::Exit);
+		_m.hold(PanelControl::Function); _m.press(PanelControl::BankC); _m.release();		// swing
+		for(int i = 0; i < 7; ++i)
+			_m.press(PanelControl::Up);
+		_m.press(PanelControl::Right);
+		_m.press(PanelControl::Trigger2);
+		_m.press(PanelControl::Exit);
+		_m.press(PanelControl::Scale);
+		_m.press(PanelControl::Scale);														// page 1
+		_m.press(PanelControl::Record);
+		_m.seconds(0.3);
+		const auto panel = bridge.readPatternBytes(mem, 0);
+		require(panel != start, "the panel changed nothing");
+
+		bridge.writePatternBytes(mem, 0, start);
+		submitAll(_m, edits);
+		const auto viaBridge = bridge.readPatternBytes(mem, 0);
+		require(viaBridge == panel,
+			"MD accent, slide and swing differ from the panel's:" + firstDiffs(panel, viaBridge));
+		bridge.writePatternBytes(mem, 0, original);
+		std::cout << "  accent, slide, swing, ALL switches and amounts: identical bytes\n";
+	}
+
+	// The swing and accent screens' Up, from 50% to 80% and from 0 to 15: the stored values are mdSwingRaw()'s and
+	// mdAccentValue()'s at every step, and stop at the top.
+	void testMdSwingTable(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		const auto& l = bridge.layout();
+		const auto original = bridge.readPatternBytes(mem, 0);
+		bridge.setSwing(mem, 0, 50);
+		const auto addr = l.patternBase + l.swingAmount;
+		const auto raw = [&]
+		{
+			uint32_t v = 0;
+			for(uint32_t i = 0; i < 4; ++i)
+				v = v << 8 | mem.read8(addr + i);
+			return v;
+		};
+		_m.press(PanelControl::Record);
+		_m.hold(PanelControl::Function); _m.press(PanelControl::BankC); _m.release();
+		for(int percent = 51; percent <= 81; ++percent)
+		{
+			_m.press(PanelControl::Up);
+			const auto expect = md::RamBridge::mdSwingRaw(std::min(percent, 80));
+			require(raw() == expect, "swing " + std::to_string(percent) + "%: panel stored " + std::to_string(raw())
+				+ ", expected " + std::to_string(expect));
+		}
+		_m.press(PanelControl::Exit);
+		bridge.setAccentAmount(mem, 0, 0);
+		_m.hold(PanelControl::Function); _m.press(PanelControl::BankB); _m.release();
+		for(int level = 1; level <= 16; ++level)
+		{
+			_m.press(PanelControl::Up);
+			const auto value = mem.read8(l.patternBase + l.accentAmount);
+			require(value == md::RamBridge::mdAccentValue(std::min(level, 15)), "accent level " + std::to_string(level)
+				+ ": panel stored " + std::to_string(value));
+		}
+		_m.press(PanelControl::Exit);
+		_m.press(PanelControl::Record);
+		bridge.writePatternBytes(mem, 0, original);
+		std::cout << "  swing 51-80% and accent levels 1-15: the panel stores mdSwingRaw()'s and mdAccentValue()'s\n";
+	}
+
+	// The scale setup's scale field pressed once, then the same through the bridge: identical bytes, for every step up
+	// with its page copies, a copy blocked by a trig, a step down and the wrap from 64 to 16.
+	void testMdScalePanel(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		const auto& l = bridge.layout();
+		const auto original = bridge.readPatternBytes(mem, 0);
+
+		// 16 steps with some of everything on them and nothing beyond.
+		static md::RamPatternView view;
+		bridge.setScale(mem, 0, 0);
+		bridge.readPattern(mem, 0, view);
+		for(int t = 0; t < l.tracks; ++t)
+			for(int s = 16; s < 64; ++s)
+				if(view.trigs[static_cast<size_t>(t)] >> s & 1)
+					bridge.setTrig(mem, 0, t, s, false);
+		bridge.setTrig(mem, 0, 0, 2, true);
+		bridge.setTrig(mem, 0, 4, 9, true);
+		bridge.setFlag(mem, 0, 3, 1, md::RamFlag::Accent, !flagBit(_m, 3, 1, md::RamFlag::Accent));
+		bridge.setFlag(mem, 0, md::RamEdit::g_allTracks, 6, md::RamFlag::Slide, true);
+		require(bridge.setLock(mem, 0, 4, 1, 9, 77) != md::RamEditResult::NoFreeRow, "no free lock row");
+
+		// The cursor starts on the length; it stays on the scale from here on.
+		_m.press(PanelControl::Record);
+		_m.hold(PanelControl::Function); _m.press(PanelControl::Scale); _m.release();
+		_m.press(PanelControl::Right);
+		_m.press(PanelControl::Exit);
+		const auto step = [&](const PanelControl _key, const int _scale, const std::string& _what)
+		{
+			const auto before = bridge.readPatternBytes(mem, 0);
+			_m.hold(PanelControl::Function); _m.press(PanelControl::Scale); _m.release();
+			_m.press(_key);
+			_m.press(PanelControl::Exit);
+			_m.seconds(0.3);
+			const auto panel = bridge.readPatternBytes(mem, 0);
+			require(panel[l.scale] == _scale && panel[l.length] == (_scale + 1) * 16, "panel scale " + _what);
+			bridge.writePatternBytes(mem, 0, before);
+			auto e = edit(md::RamEdit::Kind::Scale, 0, 0);
+			e.value = static_cast<uint8_t>(_scale);
+			submitAll(_m, {e});
+			const auto viaBridge = bridge.readPatternBytes(mem, 0);
+			require(viaBridge == panel, "scale " + _what + " differs from the panel's:" + firstDiffs(panel, viaBridge));
+		};
+		step(PanelControl::Up, 1, "16 to 32");
+		step(PanelControl::Up, 2, "32 to 48");
+		step(PanelControl::Up, 3, "48 to 64");
+		step(PanelControl::Down, 2, "64 to 48");
+		bridge.setTrig(mem, 0, 1, 60, true);
+		step(PanelControl::Up, 3, "48 to 64 with a trig on step 61");
+		step(PanelControl::Up, 0, "64 to 16");
+		_m.press(PanelControl::Record);
+		bridge.writePatternBytes(mem, 0, original);
+		std::cout << "  scale 16-32-48-64, a blocked copy, down and the wrap: identical bytes\n";
+	}
+
+	// The MM's slide and swing screens (one track each), an off trig (FUNCTION + trig), a trig of one type (TRIG
+	// SELECT) and a note changed by holding its trig, then the same through the bridge: identical bytes.
+	void testMmPanel(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		using Kind = md::RamEdit::Kind;
+		const auto original = bridge.readPatternBytes(mem, 0);
+		// The grid shows the page the sequencer stopped on: stopped on step 2, steps 1-16.
+		bridge.setScale(mem, 0, 0);
+		const auto start = bridge.readPatternBytes(mem, 0);
+		_m.press(PanelControl::Play);
+		_m.untilStep(1);
+		_m.press(PanelControl::Stop);
+		static md::RamPatternView view, after;
+		bridge.readPattern(mem, 0, view);
+		require(view.notes[0][0] != 0xff && !(view.trigs[0] >> 6 & 1) && !(view.trigs[0] >> 8 & 1),
+			"expected a trig on step 1 of track 1, none on steps 7 and 9");
+		require(view.swing + 3 <= 80, "pattern 1 swing too high for the script");
+
+		_m.press(PanelControl::Record);
+		_m.press(PanelControl::Track1);
+		_m.hold(PanelControl::Function); _m.press(PanelControl::BankD); _m.release();	// slide, track 1
+		_m.press(PanelControl::Trigger6);
+		_m.press(PanelControl::Exit);
+		_m.press(PanelControl::Track2);
+		_m.hold(PanelControl::Function); _m.press(PanelControl::BankC); _m.release();	// swing, track 2
+		_m.press(PanelControl::Trigger4);
+		for(int i = 0; i < 3; ++i)
+			_m.press(PanelControl::Up);
+		_m.press(PanelControl::Exit);
+		_m.press(PanelControl::Track1);
+		_m.hold(PanelControl::Function); _m.press(PanelControl::Trigger9); _m.release();	// off trig
+		_m.press(PanelControl::TrigSelect);												// amp trigs only
+		_m.press(PanelControl::Trigger7);
+		for(int i = 0; i < 3; ++i)
+			_m.press(PanelControl::TrigSelect);											// back to full trigs
+		_m.hold(PanelControl::Trigger1); _m.press(PanelControl::Up); _m.press(PanelControl::Right); _m.release();
+		_m.press(PanelControl::Record);
+		_m.seconds(0.3);
+		const auto panel = bridge.readPatternBytes(mem, 0);
+		bridge.readPattern(mem, 0, after);
+		const auto note = after.notes[0][0];
+		require(note != view.notes[0][0], "holding the trig and pressing Right did not change the note:"
+			+ firstDiffs(start, panel));
+
+		bridge.writePatternBytes(mem, 0, start);
+		const auto bit = [&](const md::RamFlag _flag, const int _track, const int _step)
+		{
+			return view.flags[static_cast<size_t>(_flag)][static_cast<size_t>(_track)] >> _step & 1;
+		};
+		submitAll(_m, {
+			fieldEdit(Kind::Flag, 0, 5, static_cast<int>(md::RamFlag::Slide), 0, !bit(md::RamFlag::Slide, 0, 5)),
+			fieldEdit(Kind::Flag, 1, 3, static_cast<int>(md::RamFlag::Swing), 0, !bit(md::RamFlag::Swing, 1, 3)),
+			fieldEdit(Kind::Swing, 0, 0, 0, view.swing + 3),
+			fieldEdit(Kind::MmTrig, 0, 8, static_cast<int>(md::RamMmTrig::Off), 0),
+			fieldEdit(Kind::MmTrig, 0, 6, static_cast<int>(md::RamMmTrig::Amp), 0),
+			fieldEdit(Kind::Note, 0, 0, 0, note)});
+		const auto viaBridge = bridge.readPatternBytes(mem, 0);
+		require(viaBridge == panel, "MM fields differ from the panel's:" + firstDiffs(panel, viaBridge));
+		bridge.writePatternBytes(mem, 0, original);
+		std::cout << "  slide, swing, off trig, amp trig and note " << static_cast<int>(view.notes[0][0]) << " -> "
+			<< static_cast<int>(note) << ": identical bytes\n";
+	}
+
+	// Track 1 alone with trigs on steps 5 and 9, step 9 accented at full amount: step 9 plays louder.
+	void testMdAccentAudio(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		const auto original = bridge.readPatternBytes(mem, 0);
+		clearPattern(_m);
+		bridge.setTempoMultiplier(mem, 0, 0);
+		bridge.setSwing(mem, 0, 50);
+		bridge.setTrig(mem, 0, 0, 4, true);
+		bridge.setTrig(mem, 0, 0, 8, true);
+		bridge.setFlagAll(mem, 0, md::RamFlag::Accent, true);
+		for(int s = 0; s < 64; ++s)
+			bridge.setFlag(mem, 0, md::RamEdit::g_allTracks, s, md::RamFlag::Accent, s == 8);
+		const auto play = [&](const uint8_t _amount)
+		{
+			bridge.setAccentAmount(mem, 0, _amount);
+			_m.press(PanelControl::Play);
+			_m.startRecording();
+			const auto at5 = _m.untilStep(4);
+			const auto at9 = _m.untilStep(8);
+			_m.seconds(0.2);
+			_m.stopRecording();
+			_m.press(PanelControl::Stop);
+			_m.seconds(0.3);
+			return std::make_pair(_m.peak(at5 - ms(15), ms(115)), _m.peak(at9 - ms(15), ms(115)));
+		};
+		const auto [plain0, accented0] = play(0);
+		const auto [plain, accented] = play(127);
+		std::cout << "  accent: step 5 " << plain << ", accented step 9 " << accented << " (amount 0: " << plain0
+			<< ", " << accented0 << ")\n";
+		require(plain > 0.03f && accented > 1.3f * plain, "the accented step was not louder");
+		require(accented0 < 1.1f * plain0 && accented0 > 0.9f * plain0, "accent amount 0 changed the level");
+		bridge.writePatternBytes(mem, 0, original);
+	}
+
+	// One hit on step 6, which swing moves: at 80% it plays 0.6 of a step later than at 50%.
+	void testSwingAudio(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		const bool mm = _m.model() == md::MachineModel::Monomachine;
+		const auto original = bridge.readPatternBytes(mem, 0);
+		clearPattern(_m);
+		bridge.setTempoMultiplier(mem, 0, 0);
+		bridge.setTrig(mem, 0, 0, 5, true, 0x30);
+		if(mm)
+		{
+			bridge.setFlag(mem, 0, 0, 5, md::RamFlag::Swing, true);
+		}
+		else
+		{
+			bridge.setFlagAll(mem, 0, md::RamFlag::Swing, true);
+			bridge.setFlag(mem, 0, md::RamEdit::g_allTracks, 5, md::RamFlag::Swing, true);
+		}
+		const auto onset = [&](const int _percent)
+		{
+			require(bridge.setSwing(mem, 0, _percent) != md::RamEditResult::OutOfRange, "swing amount");
+			_m.press(PanelControl::Play);
+			_m.startRecording();
+			const auto at5 = _m.untilStep(4);
+			_m.untilStep(8);
+			_m.stopRecording();
+			_m.press(PanelControl::Stop);
+			_m.seconds(0.5);
+			const auto& audio = _m.audio();
+			const auto top = _m.peak(at5, audio.size() - at5);
+			require(top > 0.02f, "swing: the hit on step 6 was not heard");
+			require(_m.peak(at5 - ms(50), ms(50)) < 0.1f * top, "swing: not quiet before the hit");
+			for(size_t i = at5; i < audio.size(); ++i)
+				if(std::fabs(audio[i]) > 0.2f * top)
+					return static_cast<double>(i - at5);
+			return 0.0;
+		};
+		const double stepFrames = md::g_samplerate * 360.0 / bridge.readTempo(mem);
+		const auto straight = onset(50);
+		const auto swung = onset(80);
+		const auto shift = (swung - straight) / stepFrames;
+		std::cout << "  swing: step 6 starts " << straight << " frames after step 5 is seen at 50%, " << swung
+			<< " at 80%: " << shift << " of a step later\n";
+		require(shift > 0.5 && shift < 0.7, "swing 80% did not delay the swung step by about 0.6 of a step");
+		bridge.writePatternBytes(mem, 0, original);
+	}
+
+	// MM: a note held by its envelope (HOLD at full) on step 5, with and without an off trig on step 7.
+	void testMmOffAudio(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		const auto original = bridge.readPatternBytes(mem, 0);
+		clearPattern(_m);
+		bridge.setTempoMultiplier(mem, 0, 0);
+		bridge.setSwing(mem, 0, 50);
+		bridge.setTrig(mem, 0, 0, 4, true, 0x30);
+		bridge.setLock(mem, 0, 0, 8, 4, 0);		// ATK
+		bridge.setLock(mem, 0, 0, 9, 4, 127);	// HOLD
+		bridge.setLock(mem, 0, 0, 10, 4, 127);	// DEC
+		bridge.setLock(mem, 0, 0, 11, 4, 0);	// REL
+		const auto level = [&](const bool _off)
+		{
+			bridge.setMmTrig(mem, 0, 0, 6, md::RamMmTrig::Off, _off);
+			_m.press(PanelControl::Play);
+			_m.startRecording();
+			const auto at6 = _m.untilStep(5);
+			const auto at8 = _m.untilStep(7);
+			_m.untilStep(9);
+			_m.stopRecording();
+			_m.press(PanelControl::Stop);
+			_m.seconds(0.5);
+			const auto held = _m.peak(at6, at8 - at6 - ms(30));
+			const auto later = _m.peak(at8 + ms(30), ms(100));
+			return std::make_pair(held, later);
+		};
+		const auto [held, without] = level(false);
+		const auto [heldOff, with] = level(true);
+		std::cout << "  off trig: held " << held << ", two steps later " << without << " without an off trig, " << with
+			<< " with one (held " << heldOff << ")\n";
+		require(held > 0.02f && without > 0.5f * held, "the note was not held");
+		require(with < 0.2f * held && with < 0.25f * without, "the off trig did not end the note");
+		bridge.writePatternBytes(mem, 0, original);
+	}
+
+	double stepFrames(Machine& _m)
+	{
+		_m.press(PanelControl::Play);
+		_m.startRecording();
+		const auto from = _m.untilStep(2);
+		const auto to = _m.untilStep(10);
+		_m.stopRecording();
+		_m.press(PanelControl::Stop);
+		return static_cast<double>(to - from) / 8.0;
+	}
+
+	// SET TEMPO (0x61): the sequencer runs at the new tempo at once, the tempo the bridge reads, and the view shows it.
+	void testSysexTempo(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		const auto model = _m.model();
+		const auto original = bridge.readPatternBytes(mem, 0);
+		bridge.setTempoMultiplier(mem, 0, 0);
+		const auto before = bridge.readTempo(mem);
+		const auto expect = [](const uint16_t _tempo) { return md::g_samplerate * 360.0 / _tempo; };
+		const auto slow = stepFrames(_m);
+		constexpr uint16_t tempo = 0x17 << 7 | 0x70;	// 127.33 bpm
+		sendSysex(_m, md::midiProtocol::setTempo(model, tempo));
+		require(bridge.readTempo(mem) == tempo, "SET TEMPO did not reach the tempo the sequencer runs at");
+		bridge.watchPattern(0);
+		_m.render(512);
+		static md::RamPatternView view;
+		require(bridge.latestPattern(view) && view.tempo == tempo, "the published view does not show the tempo");
+		bridge.watchPattern(md::RamBridge::g_watchNone);
+		const auto fast = stepFrames(_m);
+		std::cout << "  tempo " << before / 24.0 << " bpm: " << slow << " frames a step (expected " << expect(before)
+			<< "); SET TEMPO " << tempo / 24.0 << " bpm: " << fast << " (expected " << expect(tempo) << ")";
+		if(model == md::MachineModel::Monomachine)
+			std::cout << "; stored copy " << (mem.read8(0x100002) << 8 | mem.read8(0x100003));
+		std::cout << '\n';
+		require(std::fabs(slow / expect(before) - 1.0) < 0.02, "step length does not follow the tempo");
+		require(std::fabs(fast / expect(tempo) - 1.0) < 0.02, "step length does not follow the SysEx tempo");
+		sendSysex(_m, md::midiProtocol::setTempo(model, before));
+		require(bridge.readTempo(mem) == before, "tempo not restored");
+		bridge.writePatternBytes(mem, 0, original);
+	}
+
+	struct Sound
+	{
+		float peak = 0.0f;
+		double crossings = 0.0;					// zero crossings a second
+		std::array<double, 40> envelope{};		// RMS in 10 ms windows, scaled to sum 1
+	};
+
+	Sound measureSound(const std::vector<float>& _audio)
+	{
+		Sound s;
+		const size_t window = md::g_samplerate / 100;
+		double total = 0.0;
+		for(size_t w = 0; w < s.envelope.size(); ++w)
+		{
+			double sum = 0.0;
+			for(size_t i = w * window; i < std::min(_audio.size(), (w + 1) * window); ++i)
+				sum += static_cast<double>(_audio[i]) * _audio[i];
+			s.envelope[w] = std::sqrt(sum / window);
+			total += s.envelope[w];
+		}
+		for(auto& e : s.envelope)
+			e /= total > 0.0 ? total : 1.0;
+		size_t crossings = 0;
+		for(size_t i = 1; i < _audio.size(); ++i)
+			if((_audio[i - 1] < 0.0f) != (_audio[i] < 0.0f))
+				++crossings;
+		s.crossings = static_cast<double>(crossings) * md::g_samplerate / static_cast<double>(_audio.size());
+		for(const auto v : _audio)
+			s.peak = std::max(s.peak, std::fabs(v));
+		return s;
+	}
+
+	// How far apart two sounds are: the larger of the envelope distance and the log ratios of crossings and peaks.
+	double soundDistance(const Sound& _a, const Sound& _b)
+	{
+		double envelope = 0.0;
+		for(size_t i = 0; i < _a.envelope.size(); ++i)
+			envelope += std::fabs(_a.envelope[i] - _b.envelope[i]);
+		const auto ratio = [](const double _x, const double _y)
+		{
+			return std::fabs(std::log((_x + 1e-6) / (_y + 1e-6)));
+		};
+		return std::max({envelope, ratio(_a.crossings, _b.crossings), ratio(_a.peak, _b.peak)});
+	}
+
+	// ASSIGN MACHINE (0x5B) against a machine id written into the working kit: both leave the id in the kit, but only
+	// the SysEx command changes the sound.
+	void testSysexMachine(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		const auto& l = bridge.layout();
+		const auto model = _m.model();
+		const bool mm = model == md::MachineModel::Monomachine;
+		static md::RamKitView kit;
+		bridge.readKit(mem, kit);
+		const auto original = kit.machines[0];
+		const uint8_t target = mm ? 1 : 2;	// MM GND-SIN, MD GND-NS
+		require(original != target, "track 1 already plays the target machine");
+		const auto hit = [&]
+		{
+			_m.startRecording();
+			if(mm)
+			{
+				require(_m.hardware().sendMidi({synthLib::MidiEventSource::Host, 0x90, 60, 100}), "note on");
+				_m.seconds(0.25);
+				require(_m.hardware().sendMidi({synthLib::MidiEventSource::Host, 0x80, 60, 0}), "note off");
+				_m.seconds(0.15);
+			}
+			else
+			{
+				_m.press(PanelControl::Trigger1);
+				_m.seconds(0.3);
+			}
+			_m.stopRecording();
+			_m.seconds(0.5);
+			return measureSound(_m.audio());
+		};
+		const auto writeMachine = [&](const uint16_t _machine)
+		{
+			const auto addr = l.workingKit + l.kitMachines;
+			for(uint32_t i = 0; i < l.kitMachineBytes; ++i)
+				mem.write8(addr + i, static_cast<uint8_t>(_machine >> (8 * (l.kitMachineBytes - 1 - i))));
+			bridge.readKit(mem, kit);
+			require(kit.machines[0] == _machine, "machine id not written");
+		};
+		const auto first = hit();
+		const auto again = hit();
+		writeMachine(target);
+		const auto written = hit();
+		writeMachine(original);
+		sendSysex(_m, md::midiProtocol::assignMachine(model, 0, target, true));
+		bridge.readKit(mem, kit);
+		require(kit.machines[0] == target, "ASSIGN MACHINE did not set the kit's machine id");
+		const auto assigned = hit();
+		const auto repeat = soundDistance(first, again);
+		const auto byWrite = soundDistance(first, written);
+		const auto bySysex = soundDistance(first, assigned);
+		std::cout << "  machine " << original << " -> " << static_cast<int>(target) << ": sound distance " << repeat
+			<< " repeated, " << byWrite << " after writing the id, " << bySysex << " after ASSIGN MACHINE (peaks "
+			<< first.peak << ", " << written.peak << ", " << assigned.peak << "; crossings/s " << first.crossings
+			<< ", " << written.crossings << ", " << assigned.crossings << ")\n";
+		require(first.peak > 0.01f && assigned.peak > 0.01f, "no sound");
+		require(byWrite < 2.0 * repeat + 0.1, "writing the machine id changed the sound");
+		require(bySysex > 3.0 * byWrite + 0.3, "ASSIGN MACHINE did not change the sound");
+	}
+
+	// LOAD KIT (0x58) and SET STATUS kit (0x71 0x02) replace the working kit at once.
+	void testSysexKit(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		const auto model = _m.model();
+		static md::RamKitView kit;
+		const auto name = [&]
+		{
+			bridge.readKit(mem, kit);
+			return std::string(kit.name.data());
+		};
+		const auto before = name();
+		sendSysex(_m, command(model, {0x58, 0x01}));
+		const auto one = name();
+		sendSysex(_m, md::midiProtocol::loadKit(model, 2));
+		const auto two = name();
+		sendSysex(_m, command(model, {0x58, 0x00}));
+		const auto zero = name();
+		std::cout << "  kits: \"" << before << "\", LOAD KIT 2 \"" << one << "\", SET STATUS kit 3 \"" << two
+			<< "\", LOAD KIT 1 \"" << zero << "\"\n";
+		require(one != before && two != one && two != before, "the kit did not change");
+		require(zero == before, "LOAD KIT 1 did not bring back the first kit");
+	}
+
+	void testFields(Machine& _m)
+	{
+		if(_m.model() == md::MachineModel::Machinedrum)
+		{
+			testMdFlagsPanel(_m);
+			testMdSwingTable(_m);
+			testMdScalePanel(_m);
+			testMdAccentAudio(_m);
+		}
+		else
+		{
+			testMmPanel(_m);
+			testMmOffAudio(_m);
+		}
+		testSwingAudio(_m);
+		testSysexTempo(_m);
+		testSysexMachine(_m);
+		testSysexKit(_m);
+	}
+
 	bool run(const md::MachineModel _model, const char* _env, const Script& _script, const char* _name)
 	{
 		const auto* path = std::getenv(_env);
@@ -462,6 +1129,7 @@ namespace
 		std::cout << "  panel locks and trig deletion: identical bytes\n";
 		testPlayback(machine, _script);
 		testThreadedEdits(machine);
+		testFields(machine);
 		return true;
 	}
 }

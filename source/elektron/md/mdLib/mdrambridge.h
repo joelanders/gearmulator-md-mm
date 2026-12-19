@@ -60,6 +60,47 @@ namespace md
 		// The track mutes, global as on the machine: the MD's are a big-endian 16-bit mask, bit t for track t; the MM's
 		// a byte per track, muteStride apart, nonzero for muted.
 		uint32_t mutes, muteStride;
+		// MD accent, slide and swing, each a pair of big-endian 32-bit words, steps 1-32 and 33-64. The pattern-wide
+		// masks are at flagsAll in the first record and extFlagsAll in the second. Each track's own are in an array of
+		// trackFlagsStride-byte entries at trackFlags, one per pattern: the three "all" switches as 32-bit words, then
+		// 16 words of accent, of slide and of swing for steps 1-32; steps 33-64 are at extTrackFlags in the second
+		// record. All zero on the MM, whose slide and swing are trig blocks (RamMmTrig).
+		uint32_t flagsAll, extFlagsAll;
+		uint32_t trackFlags, trackFlagsStride, extTrackFlags;
+		// Pattern record offsets. swingAmount is a big-endian 32-bit word; accentAmount and scale are zero on the MM,
+		// which has no accent and keeps only the length.
+		uint32_t swingAmount, accentAmount, tempoMultiplier, scale;
+		uint32_t tempo;	// the tempo the sequencer runs at, bpm x 24, big-endian 16-bit
+	};
+
+	// The trig masks beside the plain trigs. The MM has no accent.
+	enum class RamFlag : uint8_t
+	{
+		Accent,
+		Slide,
+		Swing
+	};
+
+	// The MM's 13 trig blocks, in record order, each six big-endian 64-bit masks, bit s = step s + 1. A trig placed
+	// from the panel sets Amp, Filter, Lfo and Note, and writes the step's note; the panel's trig select places Amp,
+	// Filter or Lfo alone, with no note. Off ends the note before it (FUNCTION + trig), which is how the MM sets a
+	// note's length. The Midi blocks are the MIDI tracks' twins; Chord was not seen set.
+	enum class RamMmTrig : uint8_t
+	{
+		Amp,
+		Filter,
+		Lfo,
+		Off,
+		MidiOn,
+		MidiOff,
+		Note,
+		Chord,
+		MidiNote,
+		Slide,
+		Swing,
+		MidiSlide,
+		MidiSwing,
+		Count
 	};
 
 	struct RamPlayState
@@ -98,7 +139,28 @@ namespace md
 		RamKitView kit;
 		uint16_t mutes = 0;	// the machine's track mutes, bit t for track t: global, not the pattern's
 		uint32_t block = 0;
+		// Accent, slide and swing by RamFlag: each track's own, and on the MD a pattern-wide mask of each that plays
+		// for every track while its "all" switch (the panel's ALL) is on. effectiveFlags() gives what a track plays.
+		std::array<std::array<uint64_t, 16>, 3> flags{};
+		std::array<uint64_t, 3> flagsAll{};
+		uint8_t flagsAllOn = 0;		// MD: bit f set while RamFlag f plays from flagsAll
+		uint8_t accentAmount = 0;	// MD: 0-127; the panel shows value / 8 and sets mdAccentValue()'s
+		uint8_t swing = 50;			// percent, 50-80
+		uint8_t tempoMultiplier = 0;	// MD: 0-3 for 1x, 2x, 3/4x, 3/2x; MM: 0-1 for 1x, 2x
+		uint8_t scale = 0;			// pages of 16 steps, less one. The MM keeps none, so it follows from the length.
+		std::array<std::array<uint64_t, 6>, static_cast<size_t>(RamMmTrig::Count)> mmTrigs{};	// MM, by RamMmTrig
+		uint16_t tempo = 0;			// bpm x 24, global
 	};
+
+	// What a track plays of RamFlag _flag: the pattern-wide mask while the MD's "all" switch for it is on, else its
+	// own.
+	inline uint64_t effectiveFlags(const RamPatternView& _view, const RamFlag _flag, const int _track)
+	{
+		const auto f = static_cast<size_t>(_flag);
+		if(_view.flagsAllOn >> f & 1)
+			return _view.flagsAll[f];
+		return _track >= 0 && _track < 16 ? _view.flags[f][static_cast<size_t>(_track)] : 0;
+	}
 
 	enum class RamEditResult : uint8_t
 	{
@@ -117,8 +179,19 @@ namespace md
 			Trig,
 			Lock,
 			Unlock,
-			SongPattern
+			SongPattern,
+			Flag,				// accent, slide or swing (param: RamFlag) on a step; track g_allTracks: the MD's
+								// pattern-wide mask
+			FlagAll,			// MD: whether RamFlag param plays from the pattern-wide mask
+			AccentAmount,		// MD: value 0-127
+			Swing,				// value: percent, 50-80
+			TempoMultiplier,	// value
+			Scale,				// value: pages of 16 steps less one, 0-3, as the panel's scale setup sets it
+			MmTrig,				// MM: one trig block's bit (param: RamMmTrig) on a step
+			Note				// MM: the note (value) of a step that has one, trig untouched
 		};
+
+		static constexpr uint8_t g_allTracks = 0xff;
 
 		Kind kind = Kind::Trig;
 		uint8_t pattern = 0;
@@ -152,7 +225,28 @@ namespace md
 		RamEditResult setLock(RamBridgeMemory& _mem, int _pattern, int _track, int _param, int _step, uint8_t _value);
 		RamEditResult clearLock(RamBridgeMemory& _mem, int _pattern, int _track, int _param, int _step);
 		RamEditResult setSongRowPattern(RamBridgeMemory& _mem, int _row, uint8_t _pattern);
+		// Accent, slide or swing on one step of a track's own mask, or with _track RamEdit::g_allTracks of the MD's
+		// pattern-wide one. Either is kept whatever the "all" switch says, as on the panel.
+		RamEditResult setFlag(RamBridgeMemory& _mem, int _pattern, int _track, int _step, RamFlag _flag, bool _on);
+		RamEditResult setFlagAll(RamBridgeMemory& _mem, int _pattern, RamFlag _flag, bool _on);
+		RamEditResult setAccentAmount(RamBridgeMemory& _mem, int _pattern, uint8_t _value);
+		RamEditResult setSwing(RamBridgeMemory& _mem, int _pattern, int _percent);
+		RamEditResult setTempoMultiplier(RamBridgeMemory& _mem, int _pattern, uint8_t _value);
+		// As the scale setup's scale field, pressed up until it shows _scale, or down for a smaller one: the length
+		// becomes the scale's. On the MD each page added on the way up may be filled from the pages before it, as the
+		// firmware does; a smaller scale keeps the steps beyond it. The MM keeps only the length: this writes the
+		// record's, not the copies the sequencer plays the loaded pattern from.
+		RamEditResult setScale(RamBridgeMemory& _mem, int _pattern, int _scale);
+		RamEditResult setMmTrig(RamBridgeMemory& _mem, int _pattern, int _track, int _step, RamMmTrig _block, bool _on);
+		RamEditResult setNote(RamBridgeMemory& _mem, int _pattern, int _track, int _step, uint8_t _note);
+		uint16_t readTempo(RamBridgeMemory& _mem) const;
+		// The MD keeps swing as (percent - 50) * 16384 / 50, rounded; the MM as percent - 50.
+		static uint32_t mdSwingRaw(int _percent);
+		static int mdSwingPercent(uint32_t _raw);
+		// The MD's accent amount as the panel sets it: level 0-15 kept as level * 127 / 15, rounded.
+		static uint8_t mdAccentValue(int _level);
 		RamEditResult apply(RamBridgeMemory& _mem, const RamEdit& _edit);
+		// The pattern's records: the MM's one; the MD's two, then its entry of per-track accent, slide and swing.
 		std::vector<uint8_t> readPatternBytes(RamBridgeMemory& _mem, int _pattern) const;
 		void writePatternBytes(RamBridgeMemory& _mem, int _pattern, const std::vector<uint8_t>& _bytes);
 
@@ -189,6 +283,14 @@ namespace md
 		bool rowEmpty(RamBridgeMemory& _mem, int _pattern, int _row) const;
 		void removeRow(RamBridgeMemory& _mem, int _pattern, int _track, int _param);
 		void addToLockCount(RamBridgeMemory& _mem, int _pattern, int _delta);
+		uint32_t trackFlags(int _pattern) const;
+		uint32_t mmBlock(int _pattern, RamMmTrig _block, int _track) const;
+		static uint64_t read64(RamBridgeMemory& _mem, uint32_t _low, uint32_t _high);
+		static bool write64(RamBridgeMemory& _mem, uint32_t _low, uint32_t _high, uint64_t _value);
+		static bool setBit(RamBridgeMemory& _mem, uint32_t _low, uint32_t _high, int _step, bool _on);
+		template<typename F> void forEachStepWord(int _pattern, F&& _f) const;
+		void growScale(RamBridgeMemory& _mem, int _pattern, int _scale);
+		void readFields(RamBridgeMemory& _mem, int _pattern, RamPatternView& _out) const;
 
 		const RamBridgeLayout& m_layout;
 		std::array<RamEdit, g_queueSize> m_queue{};

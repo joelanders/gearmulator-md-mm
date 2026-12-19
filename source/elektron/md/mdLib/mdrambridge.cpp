@@ -2,6 +2,8 @@
 
 #include "mdmc.h"
 
+#include <algorithm>
+
 namespace md
 {
 	namespace
@@ -11,6 +13,11 @@ namespace md
 		// 32 steps in each record: at +0x96 in the first, at +0x4c in the second. The working kit has the layout of a
 		// kit dump, header bytes included: name at +0x0a, 24 parameters per track at +0x1a, 32-bit machine ids at
 		// +0x1aa.
+		// Accent, slide and swing: the pattern-wide masks at +0x80 (steps 33-64 at +0x40 in the second record), then
+		// the swing amount; accent amount, length, tempo multiplier and scale from +0x90. Each track's own masks, and
+		// the switches that say whether the pattern-wide ones play instead, are in 0xcc-byte entries at 0x16bdc0, with
+		// steps 33-64 at +0x84c in the second record. The sequencer runs at the tempo in internal SRAM; the copy at
+		// 0x112170 is the global setting a project saves.
 		const RamBridgeLayout g_machinedrum{
 			MachineModel::Machinedrum, g_mdOs163Fingerprint, 16, 64, 64, 24, 128, 256,
 			0x1272c0, 0x896, 0x896,
@@ -22,12 +29,18 @@ namespace md
 			0x100000, 0x0a, 16,
 			0x1a, 24, 24,
 			0x1aa, 4,
-			0x28b34a, 0};
+			0x28b34a, 0,
+			0x80, 0x40,
+			0x16bdc0, 0xcc, 0x84c,
+			0x8c, 0x90, 0x92, 0x93,
+			0x100150e};
 
 		// Monomachine OS 1.32b. A pattern is one 0x1978-byte record, identical to its decoded SysEx dump. Trigs are
 		// 13 blocks of six big-endian 64-bit words; lock masks are 8 bytes per track with parameter p at bit (p & 7)
 		// of byte (p >> 3); lock values are 62 rows of 64 steps at +0x557, with a row count at +0x556. The working kit
 		// is its decoded dump too: 72 parameters per track at +0x11, numbered as locks are, and machine ids at +0x1c1.
+		// Slide and swing are trig blocks; the swing amount (percent - 50) is at +0x270 and double tempo at +0x425. The
+		// sequencer runs at the tempo in main RAM; a SysEx tempo change leaves the stored copy at 0x100002 behind.
 		const RamBridgeLayout g_monomachine{
 			MachineModel::Monomachine, g_mmOs132bFingerprint, 6, 64, 62, 64, 128, 200,
 			0x116ae4, 0x1978, 0x1978,
@@ -39,11 +52,49 @@ namespace md
 			0x100028, 0, 11,
 			0x11, 72, 64,
 			0x1c1, 1,
-			0x1fff3f, 4};
+			0x1fff3f, 4,
+			0, 0,
+			0, 0, 0,
+			0x270, 0, 0x425, 0,
+			0x2bda84};
 
 		// A trig placed from the MM panel sets the amp, filter and LFO trigs and the block at +0x120.
 		constexpr uint32_t g_mmTrigBlocks[] = {0x000, 0x030, 0x060, 0x120};
 		constexpr uint8_t g_unlocked = 0xff;
+
+		constexpr uint32_t g_mmTrigBlockBytes = 0x30;	// six 64-bit masks
+		constexpr uint32_t g_mdTrackFlagWords = 0x0c;	// past the three "all" switches
+		constexpr int g_maxScale = 3;
+
+		uint32_t get32(RamBridgeMemory& _mem, const uint32_t _addr)
+		{
+			uint32_t value = 0;
+			for(uint32_t i = 0; i < 4; ++i)
+				value = value << 8 | _mem.read8(_addr + i);
+			return value;
+		}
+
+		bool put32(RamBridgeMemory& _mem, const uint32_t _addr, const uint32_t _value)
+		{
+			if(get32(_mem, _addr) == _value)
+				return false;
+			for(uint32_t i = 0; i < 4; ++i)
+				_mem.write8(_addr + i, static_cast<uint8_t>(_value >> (24 - 8 * i)));
+			return true;
+		}
+
+		bool put8(RamBridgeMemory& _mem, const uint32_t _addr, const uint8_t _value)
+		{
+			if(_mem.read8(_addr) == _value)
+				return false;
+			_mem.write8(_addr, _value);
+			return true;
+		}
+
+		RamEditResult result(const bool _changed)
+		{
+			return _changed ? RamEditResult::Ok : RamEditResult::NoChange;
+		}
 	}
 
 	uint8_t MicrocontrollerRamBridgeMemory::read8(const uint32_t _addr)
@@ -202,6 +253,7 @@ namespace md
 		_out.trigs.fill(0);
 		for(auto& notes : _out.notes)
 			notes.fill(0xff);
+		readFields(_mem, _pattern, _out);
 		if(_pattern < 0 || _pattern >= m_layout.patterns)
 			return;
 
@@ -374,8 +426,288 @@ namespace md
 			return clearLock(_mem, _edit.pattern, _edit.track, _edit.param, _edit.step);
 		case RamEdit::Kind::SongPattern:
 			return setSongRowPattern(_mem, _edit.row, _edit.pattern);
+		case RamEdit::Kind::Flag:
+			return setFlag(_mem, _edit.pattern, _edit.track, _edit.step, static_cast<RamFlag>(_edit.param), _edit.on);
+		case RamEdit::Kind::FlagAll:
+			return setFlagAll(_mem, _edit.pattern, static_cast<RamFlag>(_edit.param), _edit.on);
+		case RamEdit::Kind::AccentAmount:
+			return setAccentAmount(_mem, _edit.pattern, _edit.value);
+		case RamEdit::Kind::Swing:
+			return setSwing(_mem, _edit.pattern, _edit.value);
+		case RamEdit::Kind::TempoMultiplier:
+			return setTempoMultiplier(_mem, _edit.pattern, _edit.value);
+		case RamEdit::Kind::Scale:
+			return setScale(_mem, _edit.pattern, _edit.value);
+		case RamEdit::Kind::MmTrig:
+			return setMmTrig(_mem, _edit.pattern, _edit.track, _edit.step, static_cast<RamMmTrig>(_edit.param),
+				_edit.on);
+		case RamEdit::Kind::Note:
+			return setNote(_mem, _edit.pattern, _edit.track, _edit.step, _edit.value);
 		}
 		return RamEditResult::OutOfRange;
+	}
+
+	uint32_t RamBridge::trackFlags(const int _pattern) const
+	{
+		return m_layout.trackFlags + static_cast<uint32_t>(_pattern) * m_layout.trackFlagsStride;
+	}
+
+	uint32_t RamBridge::mmBlock(const int _pattern, const RamMmTrig _block, const int _track) const
+	{
+		return record(_pattern) + static_cast<uint32_t>(_block) * g_mmTrigBlockBytes
+			+ static_cast<uint32_t>(_track) * 8;
+	}
+
+	// A step mask, bit s = step s + 1, big-endian: steps 1-32 at _low and 33-64 at _high as the MD keeps them, or with
+	// _high zero one 64-bit word at _low, as the MM keeps them.
+	uint64_t RamBridge::read64(RamBridgeMemory& _mem, const uint32_t _low, const uint32_t _high)
+	{
+		if(!_high)
+			return uint64_t{get32(_mem, _low)} << 32 | get32(_mem, _low + 4);
+		return uint64_t{get32(_mem, _high)} << 32 | get32(_mem, _low);
+	}
+
+	// True if a byte changed.
+	bool RamBridge::write64(RamBridgeMemory& _mem, const uint32_t _low, const uint32_t _high, const uint64_t _value)
+	{
+		const auto high = static_cast<uint32_t>(_value >> 32);
+		const auto low = static_cast<uint32_t>(_value);
+		if(!_high)
+		{
+			const bool a = put32(_mem, _low, high);
+			const bool b = put32(_mem, _low + 4, low);
+			return a || b;
+		}
+		const bool a = put32(_mem, _low, low);
+		const bool b = put32(_mem, _high, high);
+		return a || b;
+	}
+
+	bool RamBridge::setBit(RamBridgeMemory& _mem, const uint32_t _low, const uint32_t _high, const int _step,
+		const bool _on)
+	{
+		const auto value = read64(_mem, _low, _high);
+		const auto bit = uint64_t{1} << _step;
+		return write64(_mem, _low, _high, _on ? value | bit : value & ~bit);
+	}
+
+	// Calls _f(low, high) for every MD mask with a bit per step: the tracks' trigs, the pattern-wide accent, slide and
+	// swing, and each track's own.
+	template<typename F> void RamBridge::forEachStepWord(const int _pattern, F&& _f) const
+	{
+		for(uint32_t t = 0; t < 16; ++t)
+			_f(record(_pattern) + t * 4, ext(_pattern) + t * 4);
+		for(uint32_t f = 0; f < 3; ++f)
+			_f(record(_pattern) + m_layout.flagsAll + f * 4, ext(_pattern) + m_layout.extFlagsAll + f * 4);
+		for(uint32_t w = 0; w < 3 * 16; ++w)
+			_f(trackFlags(_pattern) + g_mdTrackFlagWords + w * 4, ext(_pattern) + m_layout.extTrackFlags + w * 4);
+	}
+
+	RamEditResult RamBridge::setFlag(RamBridgeMemory& _mem, const int _pattern, const int _track, const int _step,
+		const RamFlag _flag, const bool _on)
+	{
+		const bool all = _track == RamEdit::g_allTracks;
+		const auto f = static_cast<uint32_t>(_flag);
+		if(!valid(_pattern, all ? 0 : _track, _step) || f > 2)
+			return RamEditResult::OutOfRange;
+		if(m_layout.model == MachineModel::Monomachine)
+		{
+			if(all || _flag == RamFlag::Accent)
+				return RamEditResult::OutOfRange;
+			return result(setBit(_mem, mmBlock(_pattern, _flag == RamFlag::Slide ? RamMmTrig::Slide : RamMmTrig::Swing,
+				_track), 0, _step, _on));
+		}
+		if(all)
+		{
+			return result(setBit(_mem, record(_pattern) + m_layout.flagsAll + f * 4,
+				ext(_pattern) + m_layout.extFlagsAll + f * 4, _step, _on));
+		}
+		const auto word = (f * 16 + static_cast<uint32_t>(_track)) * 4;
+		return result(setBit(_mem, trackFlags(_pattern) + g_mdTrackFlagWords + word,
+			ext(_pattern) + m_layout.extTrackFlags + word, _step, _on));
+	}
+
+	RamEditResult RamBridge::setFlagAll(RamBridgeMemory& _mem, const int _pattern, const RamFlag _flag, const bool _on)
+	{
+		const auto f = static_cast<uint32_t>(_flag);
+		if(!m_layout.trackFlags || _pattern < 0 || _pattern >= m_layout.patterns || f > 2)
+			return RamEditResult::OutOfRange;
+		const auto addr = trackFlags(_pattern) + f * 4;
+		if((get32(_mem, addr) != 0) == _on)
+			return RamEditResult::NoChange;
+		return result(put32(_mem, addr, _on ? 1 : 0));
+	}
+
+	RamEditResult RamBridge::setAccentAmount(RamBridgeMemory& _mem, const int _pattern, const uint8_t _value)
+	{
+		if(!m_layout.accentAmount || _pattern < 0 || _pattern >= m_layout.patterns || _value > 127)
+			return RamEditResult::OutOfRange;
+		return result(put8(_mem, record(_pattern) + m_layout.accentAmount, _value));
+	}
+
+	RamEditResult RamBridge::setSwing(RamBridgeMemory& _mem, const int _pattern, const int _percent)
+	{
+		if(_pattern < 0 || _pattern >= m_layout.patterns || _percent < 50 || _percent > 80)
+			return RamEditResult::OutOfRange;
+		const auto raw = m_layout.model == MachineModel::Machinedrum ? mdSwingRaw(_percent)
+			: static_cast<uint32_t>(_percent - 50);
+		return result(put32(_mem, record(_pattern) + m_layout.swingAmount, raw));
+	}
+
+	RamEditResult RamBridge::setTempoMultiplier(RamBridgeMemory& _mem, const int _pattern, const uint8_t _value)
+	{
+		const uint8_t max = m_layout.model == MachineModel::Machinedrum ? 3 : 1;
+		if(_pattern < 0 || _pattern >= m_layout.patterns || _value > max)
+			return RamEditResult::OutOfRange;
+		return result(put8(_mem, record(_pattern) + m_layout.tempoMultiplier, _value));
+	}
+
+	// The MD's scale setup, one page up to _scale (1-3), before the scale and length are written. The new page is
+	// filled only when no track has a trig from its first step to step 64: going to 32 or 48 steps from steps 1-16, to
+	// 64 from steps 17-32. Every per-step bit is copied (trigs, accent, slide, swing, the pattern-wide masks and each
+	// track's own), and every lock row's cells, rows in use or not; the lock masks stay. Filling the third page also
+	// clears the fourth page's bits, though not its lock cells.
+	void RamBridge::growScale(RamBridgeMemory& _mem, const int _pattern, const int _scale)
+	{
+		const int first = _scale * 16;
+		for(uint32_t t = 0; t < 16; ++t)
+		{
+			if(read64(_mem, record(_pattern) + t * 4, ext(_pattern) + t * 4) >> first)
+				return;
+		}
+		const int from = _scale == g_maxScale ? 16 : 0;
+		constexpr uint64_t page = 0xffff;
+		forEachStepWord(_pattern, [&](const uint32_t _low, const uint32_t _high)
+		{
+			auto value = read64(_mem, _low, _high);
+			value = (value & ~(page << first)) | (value >> from & page) << first;
+			if(_scale == 2)
+				value &= ~(page << 48);
+			write64(_mem, _low, _high, value);
+		});
+		for(int r = 0; r < m_layout.lockRows; ++r)
+			for(int s = 0; s < 16; ++s)
+				_mem.write8(cell(_pattern, r, first + s), _mem.read8(cell(_pattern, r, from + s)));
+	}
+
+	RamEditResult RamBridge::setScale(RamBridgeMemory& _mem, const int _pattern, const int _scale)
+	{
+		if(_pattern < 0 || _pattern >= m_layout.patterns || _scale < 0 || _scale > g_maxScale)
+			return RamEditResult::OutOfRange;
+		const auto lengthAddr = record(_pattern) + m_layout.length;
+		const auto length = static_cast<uint8_t>((_scale + 1) * 16);
+		if(!m_layout.scale)
+		{
+			// The MM shows its length rounded up to a page as its scale.
+			if((_mem.read8(lengthAddr) + 15) / 16 - 1 == _scale)
+				return RamEditResult::NoChange;
+			_mem.write8(lengthAddr, length);
+			return RamEditResult::Ok;
+		}
+		const auto scaleAddr = record(_pattern) + m_layout.scale;
+		const int current = std::min<int>(_mem.read8(scaleAddr), g_maxScale);
+		if(current == _scale)
+			return RamEditResult::NoChange;
+		for(int s = current + 1; s <= _scale; ++s)
+			growScale(_mem, _pattern, s);
+		_mem.write8(scaleAddr, static_cast<uint8_t>(_scale));
+		_mem.write8(lengthAddr, length);
+		return RamEditResult::Ok;
+	}
+
+	RamEditResult RamBridge::setMmTrig(RamBridgeMemory& _mem, const int _pattern, const int _track, const int _step,
+		const RamMmTrig _block, const bool _on)
+	{
+		if(m_layout.model != MachineModel::Monomachine || !valid(_pattern, _track, _step) || _block >= RamMmTrig::Count)
+			return RamEditResult::OutOfRange;
+		return result(setBit(_mem, mmBlock(_pattern, _block, _track), 0, _step, _on));
+	}
+
+	RamEditResult RamBridge::setNote(RamBridgeMemory& _mem, const int _pattern, const int _track, const int _step,
+		const uint8_t _note)
+	{
+		if(!m_layout.notes || !valid(_pattern, _track, _step) || _note > 127)
+			return RamEditResult::OutOfRange;
+		const auto addr = record(_pattern) + m_layout.notes + static_cast<uint32_t>(_track * 64 + _step);
+		if(_mem.read8(addr) == g_unlocked)
+			return RamEditResult::NoChange;
+		return result(put8(_mem, addr, _note));
+	}
+
+	uint16_t RamBridge::readTempo(RamBridgeMemory& _mem) const
+	{
+		if(!m_layout.tempo)
+			return 0;
+		return static_cast<uint16_t>(_mem.read8(m_layout.tempo) << 8 | _mem.read8(m_layout.tempo + 1));
+	}
+
+	uint32_t RamBridge::mdSwingRaw(const int _percent)
+	{
+		return static_cast<uint32_t>((std::clamp(_percent, 50, 80) - 50) * 32768 + 50) / 100;
+	}
+
+	int RamBridge::mdSwingPercent(const uint32_t _raw)
+	{
+		return 50 + static_cast<int>((uint64_t{_raw} * 100 + 16384) / 32768);
+	}
+
+	uint8_t RamBridge::mdAccentValue(const int _level)
+	{
+		return static_cast<uint8_t>((std::clamp(_level, 0, 15) * 127 + 7) / 15);
+	}
+
+	void RamBridge::readFields(RamBridgeMemory& _mem, const int _pattern, RamPatternView& _out) const
+	{
+		for(auto& flags : _out.flags)
+			flags.fill(0);
+		_out.flagsAll.fill(0);
+		for(auto& block : _out.mmTrigs)
+			block.fill(0);
+		_out.flagsAllOn = 0;
+		_out.accentAmount = 0;
+		_out.swing = 50;
+		_out.tempoMultiplier = 0;
+		_out.scale = 0;
+		if(_pattern < 0 || _pattern >= m_layout.patterns)
+			return;
+
+		const auto base = record(_pattern);
+		const auto swing = get32(_mem, base + m_layout.swingAmount);
+		_out.tempoMultiplier = _mem.read8(base + m_layout.tempoMultiplier);
+		if(m_layout.model == MachineModel::Monomachine)
+		{
+			_out.swing = static_cast<uint8_t>(50 + std::min<uint32_t>(swing, 205));
+			_out.scale = static_cast<uint8_t>(std::max(0, (_mem.read8(base + m_layout.length) + 15) / 16 - 1));
+			for(size_t b = 0; b < _out.mmTrigs.size(); ++b)
+				for(int t = 0; t < m_layout.tracks; ++t)
+					_out.mmTrigs[b][static_cast<size_t>(t)] =
+						read64(_mem, mmBlock(_pattern, static_cast<RamMmTrig>(b), t), 0);
+			for(size_t t = 0; t < 6; ++t)
+			{
+				const auto& slide = _out.mmTrigs[static_cast<size_t>(RamMmTrig::Slide)];
+				const auto& swing = _out.mmTrigs[static_cast<size_t>(RamMmTrig::Swing)];
+				_out.flags[static_cast<size_t>(RamFlag::Slide)][t] = slide[t];
+				_out.flags[static_cast<size_t>(RamFlag::Swing)][t] = swing[t];
+			}
+			return;
+		}
+
+		_out.swing = static_cast<uint8_t>(std::min(mdSwingPercent(swing), 255));
+		_out.accentAmount = _mem.read8(base + m_layout.accentAmount);
+		_out.scale = _mem.read8(base + m_layout.scale);
+		for(uint32_t f = 0; f < 3; ++f)
+		{
+			_out.flagsAll[f] = read64(_mem, base + m_layout.flagsAll + f * 4,
+				ext(_pattern) + m_layout.extFlagsAll + f * 4);
+			if(get32(_mem, trackFlags(_pattern) + f * 4))
+				_out.flagsAllOn = static_cast<uint8_t>(_out.flagsAllOn | 1u << f);
+			for(uint32_t t = 0; t < 16; ++t)
+			{
+				const auto word = (f * 16 + t) * 4;
+				_out.flags[f][t] = read64(_mem, trackFlags(_pattern) + g_mdTrackFlagWords + word,
+					ext(_pattern) + m_layout.extTrackFlags + word);
+			}
+		}
 	}
 
 	std::vector<uint8_t> RamBridge::readPatternBytes(RamBridgeMemory& _mem, const int _pattern) const
@@ -383,11 +715,14 @@ namespace md
 		std::vector<uint8_t> bytes;
 		if(_pattern < 0 || _pattern >= m_layout.patterns)
 			return bytes;
-		bytes.reserve(m_layout.patternBytes + m_layout.extBytes);
+		const auto flagBytes = m_layout.trackFlags ? m_layout.trackFlagsStride : 0;
+		bytes.reserve(m_layout.patternBytes + m_layout.extBytes + flagBytes);
 		for(uint32_t i = 0; i < m_layout.patternBytes; ++i)
 			bytes.push_back(_mem.read8(record(_pattern) + i));
 		for(uint32_t i = 0; i < m_layout.extBytes; ++i)
 			bytes.push_back(_mem.read8(ext(_pattern) + i));
+		for(uint32_t i = 0; i < flagBytes; ++i)
+			bytes.push_back(_mem.read8(trackFlags(_pattern) + i));
 		return bytes;
 	}
 
@@ -399,6 +734,9 @@ namespace md
 			_mem.write8(record(_pattern) + i, _bytes[i]);
 		for(uint32_t i = 0; i < m_layout.extBytes && m_layout.patternBytes + i < _bytes.size(); ++i)
 			_mem.write8(ext(_pattern) + i, _bytes[m_layout.patternBytes + i]);
+		const auto flags = m_layout.patternBytes + m_layout.extBytes;
+		for(uint32_t i = 0; m_layout.trackFlags && i < m_layout.trackFlagsStride && flags + i < _bytes.size(); ++i)
+			_mem.write8(trackFlags(_pattern) + i, _bytes[flags + i]);
 	}
 
 	bool RamBridge::submit(const RamEdit& _edit)
@@ -483,6 +821,7 @@ namespace md
 		readPattern(_mem, watch == g_watchPlaying ? play.pattern : watch, m_scratch);
 		readKit(_mem, m_scratch.kit);
 		m_scratch.mutes = readMutes(_mem);
+		m_scratch.tempo = readTempo(_mem);
 		m_scratch.block = block;
 		// Never wait for the UI: if it is copying the last view, skip this block's publish.
 		if(m_viewMutex.try_lock())
