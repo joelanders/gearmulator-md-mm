@@ -110,6 +110,22 @@ namespace mdJucePlugin
 			circle(_g, _cx + 2.0f, _cy + 2.5f, 1.75f);
 		}
 
+		// Undo: an arrow back, its tail curling round below; redo is its mirror image.
+		void undoIcon(juce::Graphics& _g, const float _cx, const float _cy, const bool _redo)
+		{
+			const auto x = [&](const float _dx) { return _redo ? _cx - _dx : _cx + _dx; };
+			juce::Path p;
+			p.startNewSubPath(x(-5.0f), _cy - 2.0f);
+			p.lineTo(x(1.5f), _cy - 2.0f);
+			p.quadraticTo(x(5.5f), _cy - 2.0f, x(5.5f), _cy + 1.5f);
+			p.quadraticTo(x(5.5f), _cy + 5.0f, x(1.5f), _cy + 5.0f);
+			p.lineTo(x(-1.0f), _cy + 5.0f);
+			p.startNewSubPath(x(-2.0f), _cy - 5.0f);
+			p.lineTo(x(-5.0f), _cy - 2.0f);
+			p.lineTo(x(-2.0f), _cy + 1.0f);
+			stroke(_g, p, 1.4f);
+		}
+
 		// The menu's icon, in a 12 dp square: a lane's step line.
 		void laneIcon(juce::Graphics& _g, const float _x, const float _y)
 		{
@@ -245,6 +261,8 @@ namespace mdJucePlugin
 			if(m_gesture == Gesture::None)
 				setHover({});
 		});
+		// Undo and redo keys reach the document, as nothing on the board takes the focus.
+		juceRmlUi::EventListener::Add(doc, Rml::EventId::Keydown, [this](Rml::Event& _e) { onKeyDown(_e); });
 
 		// The way back from the panel: a button in the strip of port names along its top, between MIDI THRU and DC
 		// IN, drawn as the board's own buttons are.
@@ -374,6 +392,11 @@ namespace mdJucePlugin
 			if(!m_model.mutesPending())
 				m_commandedMutes = machine;
 		}
+		if(m_lockFlash && juce::Time::getMillisecondCounterHiRes() >= m_lockFlashUntil)
+		{
+			m_lockFlash = false;
+			changed = true;
+		}
 		if(changed)
 			repaint();
 	}
@@ -487,14 +510,27 @@ namespace mdJucePlugin
 		_g.fillRoundedRectangle(panel, 4.0f);
 		text(_g, "Panel", panel, 13.0f, rgb(g_bright), juce::Justification::centred);
 
+		// Undo and redo, dimmed with nothing to take back or do again.
+		const auto& hover = m.hover();
+		const auto historyButton = [&](const Model::Rect& _r, const bool _enabled, const bool _hot, const bool _redo)
+		{
+			const auto r = rect(_r);
+			_g.setColour(rgb(g_button));
+			_g.fillRoundedRectangle(r, 4.0f);
+			_g.setColour(rgb(!_enabled ? g_off : _hot ? g_white : g_bright));
+			undoIcon(_g, r.getCentreX(), r.getCentreY() - 1.5f, _redo);
+		};
+		historyButton(m.undoButton(), m.canUndo(), hover.kind == HitKind::UndoButton, false);
+		historyButton(m.redoButton(), m.canRedo(), hover.kind == HitKind::RedoButton, true);
+
 		// The lock budget.
 		if(m.hasView())
 		{
 			const auto used = m.lockCount();
 			const auto limit = m.lockLimit();
 			textAt(_g, std::to_string(used) + " of " + std::to_string(limit) + " locks", panel.getX() - 16.0f,
-				Model::g_topBar / 2 + 4.0f, 11.5f, rgb(used >= limit ? g_full : used > limit - 8 ? g_bright : g_dim),
-				Align::Right);
+				Model::g_topBar / 2 + 4.0f, 11.5f,
+				rgb(used >= limit || m_lockFlash ? g_full : used > limit - 8 ? g_bright : g_dim), Align::Right);
 		}
 	}
 
@@ -673,6 +709,25 @@ namespace mdJucePlugin
 					_g.setColour(colour);
 					_g.drawRoundedRectangle(r.reduced(0.6f), radius, 1.25f);
 				}
+			}
+		}
+
+		// Where a paste goes, once there is something to paste; and where a moved selection would land.
+		if(const auto& c = m.cursor(); c && m.hasClipboard() && !m.movePreview())
+		{
+			_g.setColour(rgb(g_soft, 0.55f));
+			_g.drawRoundedRectangle(rect(m.cell(c->track, c->step)).reduced(1.0f), 2.0f, 1.0f);
+		}
+		if(const auto& move = m.movePreview())
+		{
+			for(const auto& p : m.picked())
+			{
+				const auto r = rect(m.trigRect(p.track + move->tracks, p.step + move->steps));
+				const auto radius = std::min(3.0f, r.getWidth() / 2);
+				_g.setColour(rgb(m.trackColour(p.track), 0.35f));
+				_g.fillRoundedRectangle(r, radius);
+				_g.setColour(rgb(m.trackColour(p.track)));
+				_g.drawRoundedRectangle(r.reduced(0.6f), radius, 1.25f);
 			}
 		}
 
@@ -1174,6 +1229,12 @@ namespace mdJucePlugin
 			if(m_close)
 				m_close();
 			return;
+		case HitKind::UndoButton:
+			applyRestore(m_model.undo());
+			break;
+		case HitKind::RedoButton:
+			applyRestore(m_model.redo());
+			break;
 		case HitKind::Fold:
 			m_model.toggleTrack(hit.track, alt);
 			break;
@@ -1213,7 +1274,14 @@ namespace mdJucePlugin
 			m_model.setHover(hit);
 			break;
 		case HitKind::Cell:
-			// A click acts when the button comes up; a drag first sweeps a rectangle.
+			// A click acts when the button comes up. A drag from a selected trig moves the selection; from anywhere
+			// else, it sweeps a rectangle.
+			if(!add && !range && m_model.isPicked(hit.track, hit.step))
+			{
+				m_gesture = Gesture::Move;
+				m_move = {};
+				break;
+			}
 			m_gesture = Gesture::Sweep;
 			m_sweepBase = add || range ? m_model.picked() : std::vector<Model::Trig>{};
 			break;
@@ -1254,6 +1322,7 @@ namespace mdJucePlugin
 				const auto v = std::clamp(row.kit + _delta, 0, static_cast<int>(Model::g_maxValue));
 				if(v != sent[0] && m_setKit)
 				{
+					m_model.recordKit(row.track, m_editParam, v);
 					m_setKit(row.track, m_editParam, v);
 					sent[0] = v;
 				}
@@ -1333,6 +1402,23 @@ namespace mdJucePlugin
 			repaint();
 			break;
 		}
+		case Gesture::Move:
+		{
+			if(!m_moved && std::hypot(x - m_downX, y - m_downY) < 4.0f)
+				return;
+			m_moved = true;
+			// Whole steps across; whole tracks to the track under the pointer. Alt copies, as in Live.
+			auto steps = static_cast<int>(std::lround((x - m_downX) / m_model.stepWidth()));
+			auto tracks = m_move.tracks;
+			const auto over = m_model.hitTest(x, y);
+			if(over.track >= 0 && over.kind != HitKind::MenuInside && over.kind != HitKind::MenuOutside)
+				tracks = over.track - m_downHit.track;
+			m_model.clampMove(tracks, steps);
+			m_move = {tracks, steps, juceRmlUi::helper::getKeyModAlt(_event)};
+			m_model.setMovePreview(m_move);
+			repaint();
+			break;
+		}
 		case Gesture::Transport:
 		case Gesture::None:
 			break;
@@ -1345,6 +1431,14 @@ namespace mdJucePlugin
 		m_gesture = Gesture::None;
 		switch(gesture)
 		{
+		case Gesture::Move:
+			m_model.setMovePreview({});
+			if(m_moved && _commit)
+				submitAll(m_model.moveEdits(m_move.tracks, m_move.steps, m_move.copy));
+			else if(_commit)
+				m_model.clickCell(m_downHit.track, m_downHit.step, m_downAdd, m_downRange);
+			repaint();
+			break;
 		case Gesture::Transport:
 			if(m_press)
 				m_press(m_transport, false);
@@ -1379,6 +1473,8 @@ namespace mdJucePlugin
 		case Gesture::None:
 			break;
 		}
+		// Whatever the gesture sent is one step to undo.
+		m_model.endChange();
 	}
 
 	void SequencerView::onDoubleClick(Rml::Event& _event)
@@ -1415,6 +1511,7 @@ namespace mdJucePlugin
 		default:
 			return;
 		}
+		m_model.endChange();
 		// The button coming up ends the double click, not a click of its own.
 		m_gesture = Gesture::None;
 		m_plan.clear();
@@ -1426,8 +1523,72 @@ namespace mdJucePlugin
 
 	void SequencerView::submit(const md::RamEdit& _edit)
 	{
+		m_model.recordEdit(_edit);
+		send(_edit);
+	}
+
+	void SequencerView::send(const md::RamEdit& _edit)
+	{
 		// A full queue drops the edit; the published pattern shows what landed.
 		if(const auto bridge = m_bridge.lock())
 			(void)bridge->submit(_edit);
+	}
+
+	void SequencerView::submitAll(const std::optional<std::vector<md::RamEdit>>& _edits)
+	{
+		if(!_edits)
+		{
+			m_lockFlash = true;
+			m_lockFlashUntil = juce::Time::getMillisecondCounterHiRes() + 1200.0;
+		}
+		else
+		{
+			for(const auto& edit : *_edits)
+				submit(edit);
+		}
+		m_model.endChange();
+		repaint();
+	}
+
+	void SequencerView::applyRestore(const Model::Restore& _restore)
+	{
+		for(const auto& edit : _restore.edits)
+			send(edit);
+		for(const auto& k : _restore.kits)
+			if(m_setKit)
+				m_setKit(k.track, k.param, k.value);
+		repaint();
+	}
+
+	void SequencerView::onKeyDown(Rml::Event& _event)
+	{
+		// Cmd+Z undoes, Cmd+Shift+Z redoes (Ctrl on Windows and Linux, where Ctrl+Y redoes too). Cmd+C, X and V copy,
+		// cut and paste the selected trigs; Delete or Backspace takes them away.
+		if(!m_open || m_gesture != Gesture::None || m_model.menuOpen())
+			return;
+		const auto key = juceRmlUi::helper::getKeyIdentifier(_event);
+		const auto command = juceRmlUi::helper::getKeyModCommand(_event) || juceRmlUi::helper::getKeyModCtrl(_event);
+		if(command && (key == Rml::Input::KI_Z || key == Rml::Input::KI_Y))
+		{
+			const auto redo = key == Rml::Input::KI_Y || juceRmlUi::helper::getKeyModShift(_event);
+			applyRestore(redo ? m_model.redo() : m_model.undo());
+		}
+		else if(command && key == Rml::Input::KI_C)
+		{
+			m_model.copySelection();
+			repaint();
+		}
+		else if(command && key == Rml::Input::KI_X)
+		{
+			if(m_model.copySelection())
+				submitAll(m_model.deleteEdits());
+		}
+		else if(command && key == Rml::Input::KI_V)
+			submitAll(m_model.pasteEdits());
+		else if(!command && (key == Rml::Input::KI_DELETE || key == Rml::Input::KI_BACK) && !m_model.picked().empty())
+			submitAll(m_model.deleteEdits());
+		else
+			return;
+		_event.StopPropagation();
 	}
 }

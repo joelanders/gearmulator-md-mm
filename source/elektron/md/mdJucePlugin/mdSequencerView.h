@@ -78,6 +78,11 @@ namespace mdJucePlugin
 		void paintOpenButton(juce::Graphics& _g) const;
 		void showOpenButton(bool _show);
 		void paintMenu(juce::Graphics& _g) const;
+		void onKeyDown(Rml::Event& _event);
+		void applyRestore(const SequencerModel::Restore& _restore);
+		void send(const md::RamEdit& _edit);	// as submit, but kept out of undo
+		// Edits that make one step to undo; nullopt, refused for want of lock rows, flashes the lock count.
+		void submitAll(const std::optional<std::vector<md::RamEdit>>& _edits);
 		bool pointerToBoard(const Rml::Event& _event, float& _x, float& _y) const;
 		void onMouseDown(Rml::Event& _event);
 		void onDrag(Rml::Event& _event);
@@ -98,7 +103,8 @@ namespace mdJucePlugin
 			Sweep,		// on a step: a click, or a drag that sweeps a rectangle of trigs
 			Lane,		// a lock lane: the trigs it moves follow the pointer
 			Slider,		// a slider: the selected trigs' locks on each track it reaches, or the kit's value
-			Note		// a note: the selected notes follow the pointer, a semitone at a time
+			Note,		// a note: the selected notes follow the pointer, a semitone at a time
+			Move		// a selected trig: a click, or a drag that moves the selection (alt: copies it)
 		};
 
 		Rml::Element& m_body;
@@ -140,6 +146,9 @@ namespace mdJucePlugin
 			int sent = 0;
 		};
 		std::vector<NoteMove> m_noteMoves;
+		SequencerModel::MovePreview m_move;
+		double m_lockFlashUntil = 0;	// a paste or move refused for want of lock rows: the count shows red till then
+		bool m_lockFlash = false;
 		bool m_clickOnUp = false;	// a note already selected: a click without a drag picks it alone
 		int m_commandedMutes = -1;	// the mutes last sent to the machine, or what it has when none are on the way
 		double m_mutesSentAt = 0;

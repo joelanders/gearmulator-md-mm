@@ -449,6 +449,144 @@ namespace
 		require(!m.unlockEdit(0, 4, 17) && m.unlockEdit(0, 16, 17), "unlock needs a lock");
 	}
 
+	void testUndo()
+	{
+		using Kind = md::RamEdit::Kind;
+		SequencerModel m(md::MachineModel::Machinedrum, g_width, g_height);
+		m.setView(busyView());
+		require(!m.canUndo() && !m.canRedo() && m.undo().edits.empty(), "nothing to undo");
+		require(centreHit(m, m.undoButton()).kind == HitKind::UndoButton
+			&& centreHit(m, m.redoButton()).kind == HitKind::RedoButton
+			&& m.redoButton().right() < m.panelButton().x - 90, "undo and redo buttons, left of the lock count");
+
+		// A trig taken away comes back with its lock.
+		m.recordEdit(m.trigEdit(0, 16, false));
+		m.endChange();
+		require(m.canUndo() && !m.canRedo(), "one step");
+		const auto back = m.undo();
+		require(back.edits.size() == 2 && back.edits[0].kind == Kind::Trig && back.edits[0].on && back.edits[0].step == 16
+			&& back.edits[1].kind == Kind::Lock && back.edits[1].param == 17 && back.edits[1].value == 0
+			&& back.edits[1].pattern == 18 && back.kits.empty(), "undo puts the trig back, and its lock");
+		require(!m.canUndo() && m.canRedo(), "then it can be redone");
+		const auto again = m.redo();
+		require(again.edits.size() == 1 && again.edits[0].kind == Kind::Trig && !again.edits[0].on,
+			"redo takes it away again");
+		(void)m.undo();
+		require(m.canRedo(), "undone once more");
+
+		// A drag's edits are one step, from the first value to the last; the kit's too. A new step drops the redo.
+		m.recordEdit(*m.lockEdit(0, 8, 17, 40));
+		m.recordEdit(*m.lockEdit(0, 8, 17, 50));
+		m.recordEdit(*m.lockEdit(0, 0, 17, 60));
+		m.recordKit(0, 17, 110);
+		m.recordKit(0, 17, 120);
+		m.endChange();
+		require(m.canUndo() && !m.canRedo(), "a new step drops what could be redone");
+		const auto drag = m.undo();
+		require(drag.edits.size() == 2 && drag.edits[0].kind == Kind::Lock && drag.edits[0].step == 8
+			&& drag.edits[0].value == 30 && drag.edits[1].kind == Kind::Unlock && drag.edits[1].step == 0
+			&& drag.edits[1].param == 17, "undo puts each lock back as it was before the drag");
+		require(drag.kits.size() == 1 && drag.kits[0].track == 0 && drag.kits[0].param == 17 && drag.kits[0].value == 100,
+			"and the kit's value");
+		const auto redrag = m.redo();
+		require(redrag.edits.size() == 2 && redrag.edits[0].value == 50 && redrag.edits[1].kind == Kind::Lock
+			&& redrag.edits[1].value == 60 && redrag.kits.size() == 1 && redrag.kits[0].value == 120,
+			"redo, as the drag left them");
+
+		// What ends as it began is no step; with another pattern shown, undo waits for this one.
+		m.recordEdit(*m.lockEdit(1, 3, 0, 70));
+		m.recordEdit(*m.lockEdit(1, 3, 0, 90));
+		m.endChange();
+		auto other = busyView();
+		other.pattern = 19;
+		m.setView(other);
+		require(!m.canUndo() && m.undo().edits.empty(), "another pattern shown: nothing to undo");
+		m.setView(busyView());
+		require(m.undo().edits.size() == 2, "the drag is still the last step");
+
+		// On the MM a moved note goes back to its note.
+		SequencerModel mm(md::MachineModel::Monomachine, g_width, g_height);
+		auto view = makeView(0, 16);
+		view.trigs[1] = 1ull << 2;
+		view.notes[1][2] = 0x24;
+		mm.setView(view);
+		mm.recordEdit(mm.noteEdit(1, 2, 0x25));
+		mm.recordEdit(mm.noteEdit(1, 2, 0x26));
+		mm.endChange();
+		const auto note = mm.undo();
+		require(note.edits.size() == 1 && note.edits[0].kind == Kind::Trig && note.edits[0].on && note.edits[0].note == 0x24,
+			"a note goes back");
+		mm.recordEdit(mm.noteEdit(1, 7, 0x30));
+		mm.endChange();
+		const auto added = mm.undo();
+		require(added.edits.size() == 1 && !added.edits[0].on && added.edits[0].step == 7, "a note added goes away");
+	}
+
+	void testClipboard()
+	{
+		using Kind = md::RamEdit::Kind;
+		SequencerModel m(md::MachineModel::Machinedrum, g_width, g_height);
+		m.setView(busyView());
+
+		// Two trigs copied, one locked; pasted at an empty cell on another track, with the lock.
+		m.clickCell(0, 4, false, false);
+		m.clickCell(0, 8, true, false);
+		require(m.copySelection() && m.hasClipboard(), "copy");
+		m.clickCell(2, 20, false, false);
+		require(m.cursor() && m.cursor()->track == 2 && m.cursor()->step == 20 && m.picked().empty(),
+			"a click on an empty cell puts the cursor there");
+		const auto pasted = m.pasteEdits();
+		require(pasted && pasted->size() == 3 && (*pasted)[0].kind == Kind::Trig && (*pasted)[0].on
+			&& (*pasted)[0].track == 2 && (*pasted)[0].step == 20 && (*pasted)[1].kind == Kind::Trig && (*pasted)[1].step == 24
+			&& (*pasted)[2].kind == Kind::Lock && (*pasted)[2].step == 24 && (*pasted)[2].param == 17
+			&& (*pasted)[2].value == 30, "paste: two trigs and the lock");
+		require(m.cursor()->step == 28, "the cursor moves on past what was pasted, a whole beat at a time");
+		auto view = busyView();
+		view.trigs[2] |= 1ull << 20 | 1ull << 24;
+		m.setView(view);
+		require(m.picked() == std::vector<Trig>{{2, 20}, {2, 24}}, "what was pasted is picked once it lands");
+
+		// Moving: the selection lands two steps on with its lock, the original taken away; kept inside the pattern.
+		m.clickCell(0, 8, false, false);
+		int tracks = 0, steps = 100;
+		m.clampMove(tracks, steps);
+		require(tracks == 0 && steps == 23, "a move stays inside the pattern");
+		const auto moved = m.moveEdits(0, 2, false);
+		require(moved && moved->size() == 3 && (*moved)[0].kind == Kind::Trig && !(*moved)[0].on && (*moved)[0].step == 8
+			&& (*moved)[1].kind == Kind::Trig && (*moved)[1].on && (*moved)[1].step == 10
+			&& (*moved)[2].kind == Kind::Lock && (*moved)[2].step == 10 && (*moved)[2].value == 30, "move");
+		require(m.picked().empty() && m.cursor()->step == 10, "the cursor follows the move");
+		// With alt, a copy: the original stays.
+		m.clickCell(0, 4, false, false);
+		const auto copied = m.moveEdits(1, 0, true);
+		require(copied && copied->size() == 1 && (*copied)[0].track == 1 && (*copied)[0].step == 4 && (*copied)[0].on,
+			"alt copies");
+		// A trig moved onto another takes its place, locks and all.
+		m.clickCell(0, 0, false, false);
+		const auto over = m.moveEdits(0, 16, false);
+		require(over && over->size() == 2 && !(*over)[0].on && (*over)[0].step == 0 && (*over)[1].kind == Kind::Unlock
+			&& (*over)[1].step == 16 && (*over)[1].param == 17, "a move replaces what it lands on");
+
+		// Delete takes the selection away.
+		m.clickCell(0, 4, false, false);
+		m.clickCell(0, 8, true, false);
+		const auto gone = m.deleteEdits();
+		require(gone.size() == 2 && !gone[0].on && !gone[1].on && m.picked().empty(), "delete");
+
+		// With every lock row used, a paste that needs a new one is refused whole.
+		auto full = busyView();
+		for(uint8_t t = 6; t < 16 && full.rowCount < 64; ++t)
+			for(uint8_t p = 0; p < 8 && full.rowCount < 64; ++p)
+				addRow(full, t, p);
+		m.setView(full);
+		m.clickCell(0, 8, false, false);
+		m.copySelection();
+		m.clickCell(2, 20, false, false);
+		require(!m.pasteEdits() && m.cursor()->step == 20, "no lock row left: the paste is refused");
+		m.clickCell(0, 0, false, false);
+		require(m.moveEdits(0, 1, false).has_value(), "a move needing no new row goes ahead");
+	}
+
 	void testMonomachine()
 	{
 		SequencerModel m(md::MachineModel::Monomachine, g_width, g_height);
@@ -585,6 +723,8 @@ int main()
 		testOpenTracks();
 		testMenu();
 		testEdits();
+		testUndo();
+		testClipboard();
 		testMonomachine();
 		std::cout << "mdSequencerModelTest: PASS\n";
 		return 0;

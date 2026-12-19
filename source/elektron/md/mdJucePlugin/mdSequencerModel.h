@@ -72,6 +72,8 @@ namespace mdJucePlugin
 			None,
 			PlayButton,
 			PanelButton,
+			UndoButton,
+			RedoButton,
 			Fold,		// the arrow by a track's number: opens or closes the track
 			Name,		// a track's name
 			Choice,		// the sliders icon at the end of a track's row: opens its choice of lanes and pages
@@ -264,7 +266,7 @@ namespace mdJucePlugin
 		void clickCell(int _track, int _step, bool _add, bool _range);
 		// Sweeping a rectangle: picks _base plus every trig whose cell it touches; _keepTracks keeps the named tracks.
 		void sweep(const Band& _band, const std::vector<Trig>& _base, bool _keepTracks);
-		void endSweep() { m_band.reset(); }
+		void endSweep();	// the cursor goes to the selection's top left
 		const std::optional<Band>& band() const { return m_band; }
 
 		// What each track shows. Opening a track that shows nothing yet gives it its locked parameters as lanes and its
@@ -308,6 +310,65 @@ namespace mdJucePlugin
 		void setHover(const Hit& _hit) { m_hover = _hit; }
 		const Hit& hover() const { return m_hover; }
 		bool lit(int _track, int _param) const;
+
+		// Undo and redo. Each gesture's edits make one step, kept as the trig, note and locks of every step it touched
+		// and every kit value it moved, before and after it: undoing puts back the "before", so a trig taken away comes
+		// back with its locks, and redoing the "after". Only while the board shows the step's pattern.
+		struct KitSet
+		{
+			int track = -1;
+			int param = -1;
+			int value = 0;
+		};
+		struct Restore
+		{
+			std::vector<md::RamEdit> edits;	// in order
+			std::vector<KitSet> kits;
+		};
+		void recordEdit(const md::RamEdit& _edit);	// as it is sent
+		void recordKit(int _track, int _param, int _value);
+		void endChange();	// the gesture is over
+		bool canUndo() const;
+		bool canRedo() const;
+		Restore undo();
+		Restore redo();
+
+		// What a step holds: its trig, the trig's note and its locks.
+		struct StepState
+		{
+			bool trig = false;
+			int note = -1;	// MM
+			std::vector<std::pair<uint8_t, uint8_t>> locks;	// parameter and value, by parameter
+
+			bool operator==(const StepState& _o) const
+			{
+				return trig == _o.trig && note == _o.note && locks == _o.locks;
+			}
+		};
+		StepState stepState(int _track, int _step) const;
+
+		// Copy, paste and moving. A copy keeps each selected trig with its note and locks, from the selection's top
+		// left; a paste puts that corner at the cursor, the cell last clicked, and moves the cursor on past what it
+		// pasted, whole beats at a time, so pasting again carries on. What lands joins the selection once the machine
+		// has it. A paste or move that needs more lock rows than the machine has is refused whole: nullopt.
+		bool copySelection();
+		bool hasClipboard() const { return !m_clipboard.empty(); }
+		const std::optional<Trig>& cursor() const { return m_cursor; }
+		std::optional<std::vector<md::RamEdit>> pasteEdits();
+		std::vector<md::RamEdit> deleteEdits();	// the selected trigs taken away
+		// The selection moved by whole tracks and steps, kept inside the pattern; with _copy, a copy, the originals
+		// left where they are.
+		void clampMove(int& _tracks, int& _steps) const;
+		std::optional<std::vector<md::RamEdit>> moveEdits(int _tracks, int _steps, bool _copy);
+		// While a drag moves the selection: where it would land, for the board to show.
+		struct MovePreview
+		{
+			int tracks = 0;
+			int steps = 0;
+			bool copy = false;
+		};
+		void setMovePreview(const std::optional<MovePreview>& _preview) { m_movePreview = _preview; }
+		const std::optional<MovePreview>& movePreview() const { return m_movePreview; }
 
 		// Values and edits.
 		SliderState sliderState(int _track, int _param) const;
@@ -365,6 +426,8 @@ namespace mdJucePlugin
 		Rect scrollThumb() const;
 		Rect playButton() const;
 		Rect panelButton() const;
+		Rect undoButton() const;	// left of the lock count
+		Rect redoButton() const;
 		float choiceX() const { return sliderX() + g_sliderWidth - 8.0f; }	// the sliders icon's centre, after solo
 		Hit hitTest(float _x, float _y) const;
 
@@ -398,6 +461,38 @@ namespace mdJucePlugin
 		uint16_t trackMask() const { return static_cast<uint16_t>((1u << m_tracks) - 1); }
 		void adoptMutes();
 
+		struct StepChange
+		{
+			int track = -1;
+			int step = -1;
+			StepState before;
+			StepState after;
+		};
+		struct KitChange
+		{
+			int track = -1;
+			int param = -1;
+			int before = -1;
+			int after = -1;
+		};
+		struct Change
+		{
+			int pattern = -1;
+			std::vector<StepChange> steps;
+			std::vector<KitChange> kits;
+		};
+		static constexpr size_t g_undoDepth = 100;
+		Restore restore(const Change& _change, bool _undo) const;
+		struct Placed
+		{
+			int track = 0;
+			int step = 0;
+			StepState state;
+		};
+		// Edits that put each step's state where it says and take away the trigs on _clear (unless placed over).
+		std::optional<std::vector<md::RamEdit>> placeEdits(const std::vector<Placed>& _place,
+			const std::vector<Trig>& _clear) const;
+
 		const md::MachineModel m_model;
 		const md::RamBridgeLayout& m_layout;
 		const int m_tracks;
@@ -419,6 +514,13 @@ namespace mdJucePlugin
 		uint16_t m_userMutes = 0;
 		uint16_t m_solos = 0;
 		bool m_mutesPending = false;
+		std::optional<Change> m_change;	// the gesture's, so far
+		std::vector<Change> m_undo;
+		std::vector<Change> m_redo;
+		std::vector<Placed> m_clipboard;	// from the copy's top left
+		std::optional<Trig> m_cursor;
+		std::vector<Trig> m_pendingPick;	// pasted or moved, to join the selection once they are trigs
+		std::optional<MovePreview> m_movePreview;
 
 		// Layout, from what the tracks show; unscrolled.
 		float m_rowHeight = g_rowMax;

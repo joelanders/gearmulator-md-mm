@@ -248,6 +248,12 @@ namespace
 			up(_modifiers);
 		}
 
+		void key(const Rml::Input::KeyIdentifier _key, const int _modifiers)
+		{
+			m_context.ProcessKeyDown(_key, _modifiers);
+			m_context.ProcessKeyUp(_key, _modifiers);
+		}
+
 		void doubleClick(const Rml::Vector2f _p)
 		{
 			click(_p);
@@ -450,12 +456,122 @@ namespace
 		{
 			dragSlider(slider(_track, _param), _units);
 		};
+		const auto lockedNow = [&]
+		{
+			std::vector<int> v;
+			for(int s = run; s <= run + 3; ++s)
+				v.push_back(locks(track, s));
+			return v;
+		};
+		const auto beforeDrag = lockedNow();
 		sliderDrag(track, volume, 10 * dir);
 		const auto vb = base + 10 * dir;
 		for(int s = run; s <= run + 3; ++s)
 			require(std::abs(locks(track, s) - vb) <= 1, "slider drag: step " + std::to_string(s + 1) + " locked to "
 				+ std::to_string(locks(track, s)) + ", not " + std::to_string(vb));
 		std::cout << "  slider drag locked four trigs to " << locks(track, run) << " (kit " << base << ")\n";
+
+		// With GEARMULATOR_SEQUENCER_SNAPSHOT_DIR set, the board is painted to <dir>/board_<md|mm><_suffix>.png at 2x.
+		const auto snapshot = [&](const std::string& _suffix)
+		{
+			const auto* dir = std::getenv("GEARMULATOR_SEQUENCER_SNAPSHOT_DIR");
+			if(!dir || !*dir)
+				return;
+			auto& canvas = SequencerViewTestAccess::canvas(board.view());
+			const auto size = canvas.GetBox().GetSize(Rml::BoxArea::Content);
+			juce::Image image(juce::Image::ARGB, static_cast<int>(size.x * 2), static_cast<int>(size.y * 2), true);
+			{
+				juce::Graphics g(image);
+				g.addTransform(juce::AffineTransform::scale(2.0f));
+				SequencerViewTestAccess::paintInto(board.view(), image, g);
+			}
+			const auto file = juce::File(dir).getChildFile("board_" + std::string(mm ? "mm" : "md") + _suffix + ".png");
+			file.deleteFile();
+			juce::FileOutputStream out(file);
+			require(out.openedOk() && juce::PNGImageFormat().writeImageToStream(image, out), "snapshot not written");
+			std::cout << "  snapshot " << file.getFullPathName() << '\n';
+		};
+
+		// Undo puts the four locks back as they were before the drag and redo as it left them; so do the keys.
+		const auto afterDrag = lockedNow();
+		require(model.canUndo() && !model.canRedo(), "the drag is not one step to undo");
+		board.click(board.centre(model.undoButton()));
+		board.settle();
+		require(lockedNow() == beforeDrag, "undo did not put the locks back");
+		board.click(board.centre(model.redoButton()));
+		board.settle();
+		require(lockedNow() == afterDrag, "redo did not lock them again");
+		board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+		board.settle();
+		require(lockedNow() == beforeDrag, "Cmd+Z did not undo");
+		board.key(Rml::Input::KI_Z, Rml::Input::KM_META | Rml::Input::KM_SHIFT);
+		board.settle();
+		require(lockedNow() == afterDrag, "Cmd+Shift+Z did not redo");
+		// A trig taken away and brought back by undo keeps its lock.
+		board.doubleClick(cell(track, run));
+		board.settle();
+		require(!trig(machine.readPattern(pattern), track, run), "a double click did not take the trig away");
+		board.click(board.centre(model.undoButton()));
+		board.settle();
+		require(trig(machine.readPattern(pattern), track, run) && locks(track, run) == afterDrag[0],
+			"undo did not bring the trig back with its lock");
+		std::cout << "  undo and redo, by button and key, put the locks back and on again; a trig comes back locked\n";
+
+		// Copy and paste: the four locked trigs, pasted at four empty steps, locks and all. Then, that undone, a drag
+		// moves them there instead, and undo brings them back.
+		int free = -1;
+		for(int s = 0; s + 3 < model.steps() && free < 0; ++s)
+		{
+			auto empty = s > run + 3 || s + 3 < run;
+			for(int k = 0; k < 4; ++k)
+				empty = empty && !trig(machine.readPattern(pattern), track, s + k);
+			if(empty)
+				free = s;
+		}
+		require(free >= 0, "no four empty steps to paste to");
+		const auto pickFour = [&]
+		{
+			board.click(cell(track, run));
+			board.click(cell(track, run + 3), Rml::Input::KM_SHIFT);
+			board.settle(2);
+			require(model.picked().size() == 4, "a shift click did not pick the four trigs");
+		};
+		const auto landedAt = [&](const int _at)
+		{
+			const auto view = machine.readPattern(pattern);
+			for(int k = 0; k < 4; ++k)
+				if(!trig(view, track, _at + k) || locks(track, _at + k) != afterDrag[static_cast<size_t>(k)])
+					return false;
+			return true;
+		};
+		const auto goneFrom = [&](const int _at)
+		{
+			const auto view = machine.readPattern(pattern);
+			for(int k = 0; k < 4; ++k)
+				if(trig(view, track, _at + k))
+					return false;
+			return true;
+		};
+		pickFour();
+		board.key(Rml::Input::KI_C, Rml::Input::KM_META);
+		board.click(cell(track, free));
+		board.settle(2);
+		snapshot("_cursor");
+		board.key(Rml::Input::KI_V, Rml::Input::KM_META);
+		board.settle();
+		require(landedAt(free) && landedAt(run), "the paste did not land with its locks");
+		require(model.picked().size() == 4 && model.picked().front().step == free, "the pasted trigs are not picked");
+		board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+		board.settle();
+		require(goneFrom(free) && landedAt(run), "undo did not take the paste away");
+		pickFour();
+		board.drag(cell(track, run), cell(track, free));
+		board.settle();
+		require(landedAt(free) && goneFrom(run), "the drag did not move the trigs with their locks");
+		board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+		board.settle();
+		require(landedAt(run) && goneFrom(free), "undo did not move them back");
+		std::cout << "  copy, paste and a drag move four trigs with their locks to step " << free + 1 << "; undo puts them back\n";
 
 		// In the lane, a drag on one picked trig sets it alone.
 		const auto laneX = [&](const int _step) { return model.stepX(_step) + model.stepWidth() / 2; };
@@ -482,27 +598,6 @@ namespace
 		require(std::abs(locks(track, run + 1) - (v1 - 5)) <= 1 && std::abs(locks(track, run + 2) - (before - 5)) <= 1
 			&& locks(track, run + 3) == locks(track, run + 2) && std::abs(locks(track, run) - vb) <= 1,
 			"slider drag on a range");
-
-		// With GEARMULATOR_SEQUENCER_SNAPSHOT_DIR set, the board is painted to <dir>/board_<md|mm><_suffix>.png at 2x.
-		const auto snapshot = [&](const std::string& _suffix)
-		{
-			const auto* dir = std::getenv("GEARMULATOR_SEQUENCER_SNAPSHOT_DIR");
-			if(!dir || !*dir)
-				return;
-			auto& canvas = SequencerViewTestAccess::canvas(board.view());
-			const auto size = canvas.GetBox().GetSize(Rml::BoxArea::Content);
-			juce::Image image(juce::Image::ARGB, static_cast<int>(size.x * 2), static_cast<int>(size.y * 2), true);
-			{
-				juce::Graphics g(image);
-				g.addTransform(juce::AffineTransform::scale(2.0f));
-				SequencerViewTestAccess::paintInto(board.view(), image, g);
-			}
-			const auto file = juce::File(dir).getChildFile("board_" + std::string(mm ? "mm" : "md") + _suffix + ".png");
-			file.deleteFile();
-			juce::FileOutputStream out(file);
-			require(out.openedOk() && juce::PNGImageFormat().writeImageToStream(image, out), "snapshot not written");
-			std::cout << "  snapshot " << file.getFullPathName() << '\n';
-		};
 
 		// Three trigs picked and locked, with the pointer over one segment.
 		board.move(board.point(laneX(run + 2), laneY(locks(track, run + 2))));

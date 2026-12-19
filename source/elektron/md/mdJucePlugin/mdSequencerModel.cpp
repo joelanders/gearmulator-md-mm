@@ -95,6 +95,8 @@ namespace mdJucePlugin
 		m_view = _view;
 		if(other)
 		{
+			m_pendingPick.clear();
+			m_cursor.reset();
 			m_picked.clear();
 			m_anchor.reset();
 			m_band.reset();
@@ -106,6 +108,19 @@ namespace mdJucePlugin
 				[this](const Trig& _t) { return !trig(_t.track, _t.step); }), m_picked.end());
 			if(m_anchor && !trig(m_anchor->track, m_anchor->step))
 				m_anchor.reset();
+			// What a paste or move put down joins the selection once the machine has it.
+			for(auto it = m_pendingPick.begin(); it != m_pendingPick.end();)
+			{
+				if(!trig(it->track, it->step))
+				{
+					++it;
+					continue;
+				}
+				if(!isPicked(it->track, it->step))
+					m_picked.push_back(*it);
+				it = m_pendingPick.erase(it);
+			}
+			tidy(m_picked);
 		}
 		if(m_mutesPending && m_view.mutes == wantedMutes())
 			m_mutesPending = false;
@@ -433,6 +448,7 @@ namespace mdJucePlugin
 
 	void SequencerModel::clearSelection()
 	{
+		m_pendingPick.clear();
 		m_picked.clear();
 		m_pickedTracks.clear();
 		m_anchor.reset();
@@ -471,6 +487,9 @@ namespace mdJucePlugin
 
 	void SequencerModel::clickCell(const int _track, const int _step, const bool _add, const bool _range)
 	{
+		m_pendingPick.clear();
+		if(!_add && !_range && _track >= 0 && _track < m_tracks && _step >= 0 && _step < steps())
+			m_cursor = Trig{_track, _step};
 		if(!trig(_track, _step))
 		{
 			if(!_add)
@@ -508,8 +527,16 @@ namespace mdJucePlugin
 		}
 	}
 
+	void SequencerModel::endSweep()
+	{
+		m_band.reset();
+		if(!m_picked.empty())
+			m_cursor = m_picked.front();
+	}
+
 	void SequencerModel::sweep(const Band& _band, const std::vector<Trig>& _base, const bool _keepTracks)
 	{
+		m_pendingPick.clear();
 		const auto ya = std::min(_band.y0, _band.y1), yb = std::max(_band.y0, _band.y1);
 		const auto sw = stepWidth();
 		const auto sa = std::max(0, static_cast<int>(std::floor((std::min(_band.x0, _band.x1) - g_gutter) / sw)));
@@ -1333,6 +1360,20 @@ namespace mdJucePlugin
 		return {m_width - 16.0f - 64.0f, 10.0f, 64.0f, 24.0f};
 	}
 
+	SequencerModel::Rect SequencerModel::redoButton() const
+	{
+		// Room for the lock count between it and Panel.
+		const auto panel = panelButton();
+		return {panel.x - 16.0f - 92.0f - 12.0f - 28.0f, panel.y, 28.0f, panel.h};
+	}
+
+	SequencerModel::Rect SequencerModel::undoButton() const
+	{
+		auto r = redoButton();
+		r.x -= r.w + 4.0f;
+		return r;
+	}
+
 	SequencerModel::Hit SequencerModel::hitTest(const float _x, const float _y) const
 	{
 		Hit hit;
@@ -1368,6 +1409,10 @@ namespace mdJucePlugin
 				hit.kind = HitKind::PlayButton;
 			else if(panelButton().contains(_x, _y))
 				hit.kind = HitKind::PanelButton;
+			else if(undoButton().contains(_x, _y))
+				hit.kind = HitKind::UndoButton;
+			else if(redoButton().contains(_x, _y))
+				hit.kind = HitKind::RedoButton;
 			return hit;
 		}
 		if(_y >= m_height || !hasView())
@@ -1490,6 +1535,363 @@ namespace mdJucePlugin
 			return hit;
 		}
 		return hit;
+	}
+
+	// Undo
+
+	SequencerModel::StepState SequencerModel::stepState(const int _track, const int _step) const
+	{
+		StepState s;
+		if(_step < 0 || _step >= 64)
+			return s;
+		s.trig = trig(_track, _step);
+		if(s.trig && hasNotes())
+			s.note = note(_track, _step);
+		for(int r = 0; r < m_view.rowCount; ++r)
+		{
+			const auto& row = m_view.rows[static_cast<size_t>(r)];
+			const auto v = row.values[static_cast<size_t>(_step)];
+			if(row.track == _track && v != g_none)
+				s.locks.emplace_back(row.param, v);
+		}
+		std::sort(s.locks.begin(), s.locks.end());
+		return s;
+	}
+
+	void SequencerModel::recordEdit(const md::RamEdit& _edit)
+	{
+		if(!hasView() || _edit.pattern != m_view.pattern || _edit.kind == md::RamEdit::Kind::SongPattern)
+			return;
+		if(!m_change)
+			m_change = Change{m_view.pattern, {}, {}};
+		const int track = _edit.track;
+		const int step = _edit.step;
+		auto& steps = m_change->steps;
+		auto it = std::find_if(steps.begin(), steps.end(), [&](const StepChange& _c)
+		{
+			return _c.track == track && _c.step == step;
+		});
+		if(it == steps.end())
+		{
+			// The first edit of the gesture here: what the step was, as the board last saw it.
+			const auto before = stepState(track, step);
+			steps.push_back({track, step, before, before});
+			it = steps.end() - 1;
+		}
+		// What the step becomes, as the machine does it: a trig taken away takes its locks, and a lock needs a trig.
+		auto& after = it->after;
+		const auto param = _edit.param;
+		const auto lockAt = std::find_if(after.locks.begin(), after.locks.end(), [&](const std::pair<uint8_t, uint8_t>& _l)
+		{
+			return _l.first == param;
+		});
+		switch(_edit.kind)
+		{
+		case md::RamEdit::Kind::Trig:
+			if(!_edit.on)
+				after = {};
+			else
+			{
+				after.trig = true;
+				if(hasNotes())
+					after.note = _edit.note;
+			}
+			break;
+		case md::RamEdit::Kind::Lock:
+			if(!after.trig)
+				break;
+			if(lockAt != after.locks.end())
+				lockAt->second = _edit.value;
+			else
+			{
+				after.locks.emplace_back(param, _edit.value);
+				std::sort(after.locks.begin(), after.locks.end());
+			}
+			break;
+		case md::RamEdit::Kind::Unlock:
+			if(lockAt != after.locks.end())
+				after.locks.erase(lockAt);
+			break;
+		case md::RamEdit::Kind::SongPattern:
+			break;
+		}
+	}
+
+	void SequencerModel::recordKit(const int _track, const int _param, const int _value)
+	{
+		if(!hasView())
+			return;
+		if(!m_change)
+			m_change = Change{m_view.pattern, {}, {}};
+		auto& kits = m_change->kits;
+		const auto it = std::find_if(kits.begin(), kits.end(), [&](const KitChange& _k)
+		{
+			return _k.track == _track && _k.param == _param;
+		});
+		if(it == kits.end())
+			kits.push_back({_track, _param, base(_track, _param), _value});
+		else
+			it->after = _value;
+	}
+
+	void SequencerModel::endChange()
+	{
+		if(!m_change)
+			return;
+		auto change = std::move(*m_change);
+		m_change.reset();
+		// What the gesture left as it was is no step of its own.
+		auto& steps = change.steps;
+		steps.erase(std::remove_if(steps.begin(), steps.end(), [](const StepChange& _c) { return _c.before == _c.after; }),
+			steps.end());
+		auto& kits = change.kits;
+		kits.erase(std::remove_if(kits.begin(), kits.end(), [](const KitChange& _k)
+		{
+			return _k.before == _k.after || _k.before < 0;
+		}), kits.end());
+		if(steps.empty() && kits.empty())
+			return;
+		m_undo.push_back(std::move(change));
+		if(m_undo.size() > g_undoDepth)
+			m_undo.erase(m_undo.begin());
+		m_redo.clear();
+	}
+
+	bool SequencerModel::canUndo() const
+	{
+		return hasView() && !m_undo.empty() && m_undo.back().pattern == m_view.pattern;
+	}
+
+	bool SequencerModel::canRedo() const
+	{
+		return hasView() && !m_redo.empty() && m_redo.back().pattern == m_view.pattern;
+	}
+
+	SequencerModel::Restore SequencerModel::undo()
+	{
+		endChange();
+		if(!canUndo())
+			return {};
+		auto change = std::move(m_undo.back());
+		m_undo.pop_back();
+		auto out = restore(change, true);
+		m_redo.push_back(std::move(change));
+		return out;
+	}
+
+	SequencerModel::Restore SequencerModel::redo()
+	{
+		endChange();
+		if(!canRedo())
+			return {};
+		auto change = std::move(m_redo.back());
+		m_redo.pop_back();
+		auto out = restore(change, false);
+		m_undo.push_back(std::move(change));
+		return out;
+	}
+
+	SequencerModel::Restore SequencerModel::restore(const Change& _change, const bool _undo) const
+	{
+		// From the step's state after (or before) to the other, by the edits the board sends anyway. They go from the
+		// state kept, not from what the board shows, which may not have caught up with the last undo yet.
+		Restore out;
+		for(const auto& c : _change.steps)
+		{
+			const auto& from = _undo ? c.after : c.before;
+			const auto& to = _undo ? c.before : c.after;
+			md::RamEdit edit;
+			edit.pattern = static_cast<uint8_t>(_change.pattern);
+			edit.track = static_cast<uint8_t>(c.track);
+			edit.step = static_cast<uint8_t>(c.step);
+			if(!to.trig)
+			{
+				if(from.trig)
+				{
+					edit.kind = md::RamEdit::Kind::Trig;
+					edit.on = false;
+					out.edits.push_back(edit);
+				}
+				continue;
+			}
+			if(!from.trig || from.note != to.note)
+			{
+				edit.kind = md::RamEdit::Kind::Trig;
+				edit.on = true;
+				edit.note = static_cast<uint8_t>(to.note >= 0 ? to.note : g_defaultNote);
+				out.edits.push_back(edit);
+			}
+			const auto value = [](const StepState& _s, const uint8_t _param) -> int
+			{
+				for(const auto& l : _s.locks)
+					if(l.first == _param)
+						return l.second;
+				return -1;
+			};
+			for(const auto& l : to.locks)
+			{
+				if(from.trig && value(from, l.first) == l.second)
+					continue;
+				edit.kind = md::RamEdit::Kind::Lock;
+				edit.param = l.first;
+				edit.value = l.second;
+				out.edits.push_back(edit);
+			}
+			if(!from.trig)
+				continue;
+			for(const auto& l : from.locks)
+			{
+				if(value(to, l.first) >= 0)
+					continue;
+				edit.kind = md::RamEdit::Kind::Unlock;
+				edit.param = l.first;
+				out.edits.push_back(edit);
+			}
+		}
+		for(const auto& k : _change.kits)
+			out.kits.push_back({k.track, k.param, _undo ? k.before : k.after});
+		return out;
+	}
+
+	// Copy, paste and moving
+
+	std::optional<std::vector<md::RamEdit>> SequencerModel::placeEdits(const std::vector<Placed>& _place,
+		const std::vector<Trig>& _clear) const
+	{
+		Change change;
+		change.pattern = m_view.pattern;
+		const auto at = [&](const int _track, const int _step) -> StepChange&
+		{
+			for(auto& c : change.steps)
+				if(c.track == _track && c.step == _step)
+					return c;
+			const auto now = stepState(_track, _step);
+			change.steps.push_back({_track, _step, now, now});
+			return change.steps.back();
+		};
+		for(const auto& c : _clear)
+			at(c.track, c.step).after = {};
+		for(const auto& p : _place)
+		{
+			if(p.track < 0 || p.track >= m_tracks || p.step < 0 || p.step >= steps() || !p.state.trig)
+				continue;
+			auto& after = at(p.track, p.step).after;
+			after = p.state;
+			if(!hasNotes())
+				after.note = -1;
+			// Locks on knobs the track's machine does not have stay behind.
+			after.locks.erase(std::remove_if(after.locks.begin(), after.locks.end(),
+				[&](const std::pair<uint8_t, uint8_t>& _l) { return label(p.track, _l.first).empty(); }), after.locks.end());
+		}
+
+		// A parameter locked on a track for the first time takes a lock row of its own.
+		std::vector<std::pair<int, int>> rows;
+		for(int r = 0; r < m_view.rowCount; ++r)
+			rows.emplace_back(m_view.rows[static_cast<size_t>(r)].track, m_view.rows[static_cast<size_t>(r)].param);
+		const auto used = static_cast<int>(rows.size());
+		for(const auto& c : change.steps)
+		{
+			for(const auto& l : c.after.locks)
+			{
+				const std::pair<int, int> row{c.track, l.first};
+				if(std::find(rows.begin(), rows.end(), row) == rows.end())
+					rows.push_back(row);
+			}
+		}
+		if(static_cast<int>(rows.size()) > used && static_cast<int>(rows.size()) > m_layout.lockRows)
+			return std::nullopt;
+		return restore(change, false).edits;
+	}
+
+	bool SequencerModel::copySelection()
+	{
+		if(m_picked.empty())
+			return false;
+		auto t0 = m_tracks, s0 = 64;
+		for(const auto& p : m_picked)
+		{
+			t0 = std::min(t0, p.track);
+			s0 = std::min(s0, p.step);
+		}
+		m_clipboard.clear();
+		for(const auto& p : m_picked)
+			m_clipboard.push_back({p.track - t0, p.step - s0, stepState(p.track, p.step)});
+		return true;
+	}
+
+	std::optional<std::vector<md::RamEdit>> SequencerModel::pasteEdits()
+	{
+		if(m_clipboard.empty() || !m_cursor || !hasView())
+			return std::vector<md::RamEdit>{};
+		std::vector<Placed> place;
+		std::vector<Trig> landed;
+		auto width = 0;
+		for(const auto& c : m_clipboard)
+		{
+			const Placed p{m_cursor->track + c.track, m_cursor->step + c.step, c.state};
+			place.push_back(p);
+			width = std::max(width, c.step + 1);
+			if(p.track < m_tracks && p.step < steps())
+				landed.push_back({p.track, p.step});
+		}
+		auto edits = placeEdits(place, {});
+		if(!edits)
+			return std::nullopt;
+		clearSelection();
+		m_pendingPick = landed;
+		const auto next = m_cursor->step + (width + 3) / 4 * 4;
+		if(next < steps())
+			m_cursor->step = next;
+		return edits;
+	}
+
+	std::vector<md::RamEdit> SequencerModel::deleteEdits()
+	{
+		std::vector<md::RamEdit> edits;
+		for(const auto& p : m_picked)
+			edits.push_back(trigEdit(p.track, p.step, false));
+		clearSelection();
+		return edits;
+	}
+
+	void SequencerModel::clampMove(int& _tracks, int& _steps) const
+	{
+		if(m_picked.empty())
+		{
+			_tracks = _steps = 0;
+			return;
+		}
+		auto t0 = m_tracks, t1 = -1, s0 = 64, s1 = -1;
+		for(const auto& p : m_picked)
+		{
+			t0 = std::min(t0, p.track);
+			t1 = std::max(t1, p.track);
+			s0 = std::min(s0, p.step);
+			s1 = std::max(s1, p.step);
+		}
+		_tracks = std::clamp(_tracks, -t0, m_tracks - 1 - t1);
+		_steps = std::clamp(_steps, -s0, steps() - 1 - s1);
+	}
+
+	std::optional<std::vector<md::RamEdit>> SequencerModel::moveEdits(int _tracks, int _steps, const bool _copy)
+	{
+		clampMove(_tracks, _steps);
+		if(_tracks == 0 && _steps == 0)
+			return std::vector<md::RamEdit>{};
+		std::vector<Placed> place;
+		std::vector<Trig> landed;
+		for(const auto& p : m_picked)
+		{
+			place.push_back({p.track + _tracks, p.step + _steps, stepState(p.track, p.step)});
+			landed.push_back({p.track + _tracks, p.step + _steps});
+		}
+		auto edits = placeEdits(place, _copy ? std::vector<Trig>{} : m_picked);
+		if(!edits)
+			return std::nullopt;
+		clearSelection();
+		m_pendingPick = landed;
+		m_cursor = landed.front();
+		return edits;
 	}
 
 	// Edits
