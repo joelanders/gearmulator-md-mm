@@ -31,6 +31,9 @@ set(SOURCES
 	mdPluginEditorState.cpp mdPluginEditorState.h
 	mdProductSkinPolicy.h
 	mdProductSkins.h
+	mdMachineTable.cpp mdMachineTable.h
+	mdSequencerModel.cpp mdSequencerModel.h
+	mdSequencerView.cpp mdSequencerView.h
 	mdPluginProcessor.cpp mdPluginProcessor.h
 	mdStandalonePlusDrivePersistence.cpp mdStandalonePlusDrivePersistence.h
 	mdStorageImage.cpp mdStorageImage.h
@@ -181,6 +184,12 @@ if(BUILD_TESTING)
 		endif()
 	endforeach()
 
+	add_executable(mdSequencerModelTest
+		mdSequencerModelTest.cpp mdSequencerModel.cpp mdMachineTable.cpp)
+	target_link_libraries(mdSequencerModelTest PRIVATE mdLib)
+	add_test(NAME mdSequencerModelTest COMMAND mdSequencerModelTest)
+	set_tests_properties(mdSequencerModelTest PROPERTIES LABELS "UnitTest;RAM")
+	set_property(TARGET mdSequencerModelTest PROPERTY FOLDER "Elektron/test")
 	add_executable(mdLcdInteractionModelTest
 		mdLcdInteractionModelTest.cpp mdLcdInteractionModel.cpp)
 	target_link_libraries(mdLcdInteractionModelTest PRIVATE mdLib)
@@ -247,6 +256,22 @@ if(BUILD_TESTING)
 	set_tests_properties(mdLcdEditorPointerTest PROPERTIES
 		LABELS "IntegrationTest;LcdInteraction;PointerInput")
 	set_property(TARGET mdLcdEditorPointerTest PROPERTY FOLDER "Elektron/test")
+
+	# The sequencer strip in the real editor on the real firmware; each product links its own skin.
+	foreach(product md mm)
+		add_executable(${product}SequencerViewFirmwareTest mdSequencerViewFirmwareTest.cpp)
+		if(product STREQUAL "mm")
+			target_compile_definitions(mmSequencerViewFirmwareTest PRIVATE MD_SEQUENCER_TEST_MM=1)
+		endif()
+		target_include_directories(${product}SequencerViewFirmwareTest PRIVATE
+			"${CMAKE_SOURCE_DIR}/source" "${CMAKE_SOURCE_DIR}/source/elektron/md")
+		target_link_libraries(${product}SequencerViewFirmwareTest PRIVATE ${product}JucePlugin
+			jucePluginEditorLib juceRmlUi juceUiLib juce_plugin_modules mdLib)
+		add_test(NAME ${product}SequencerViewFirmwareTest COMMAND ${product}SequencerViewFirmwareTest)
+		set_tests_properties(${product}SequencerViewFirmwareTest PROPERTIES
+			LABELS "Integration;FirmwareTest;RAM;PointerInput" SKIP_RETURN_CODE 77 TIMEOUT 600)
+		set_property(TARGET ${product}SequencerViewFirmwareTest PROPERTY FOLDER "Elektron/test")
+	endforeach()
 
 	add_executable(mmLcdEditorPointerTest mdLcdEditorPointerTest.cpp)
 	target_compile_definitions(mmLcdEditorPointerTest PRIVATE MD_LCD_POINTER_TEST_MM=1)

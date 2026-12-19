@@ -316,6 +316,7 @@ namespace mdJucePlugin
 		createPanelAffordances();
 		applyPixelPerfectPanel();
 		createPanelMidi();
+		createSequencerView();
 
 		// A transfer belongs to the emulated machine, not the lifetime of one
 		// editor window. Reattach progress monitoring after a reopen, or reclaim a
@@ -347,6 +348,52 @@ namespace mdJucePlugin
 					return device && device->retireUserSysexImport(progress->ticket, retiredPayload);
 				});
 		}
+	}
+
+	std::shared_ptr<md::RamBridge> Editor::getRamBridge() const
+	{
+		return getProcessor().getPlugin().withDeviceLocked(
+			[](synthLib::Device* const _device)
+			{
+				auto* const device = dynamic_cast<md::Device*>(_device);
+				return device ? device->getRamBridge() : std::shared_ptr<md::RamBridge>{};
+			});
+	}
+
+	void Editor::createSequencerView()
+	{
+		auto* const rml = getRmlComponent();
+		auto* const document = rml ? rml->getDocument() : nullptr;
+		if(!document)
+			return;
+		m_sequencerView = std::make_unique<SequencerView>(getModel(), *document,
+			[this](const md::PanelControl _control, const bool _down)
+			{
+				if(const auto packet = md::panelPacket(getModel(), _control))
+					(void)sendPanelEvent(packet->row, _down ? packet->mask : uint8_t{0});
+			},
+			[this]
+			{
+				setSequencerViewOpen(false);
+			});
+	}
+
+	bool Editor::isSequencerViewAvailable() const
+	{
+		const auto bridge = getRamBridge();
+		return m_sequencerView && bridge && bridge->isAvailable();
+	}
+
+	bool Editor::isSequencerViewOpen() const
+	{
+		return m_sequencerView && m_sequencerView->isOpen();
+	}
+
+	void Editor::setSequencerViewOpen(const bool _open)
+	{
+		getProcessor().getConfig().setValue("sequencerViewOpen", _open);
+		if(m_sequencerView && (!_open || isSequencerViewAvailable()))
+			m_sequencerView->setOpen(_open);
 	}
 
 	void Editor::createLcd()
@@ -2902,6 +2949,15 @@ namespace mdJucePlugin
 			m_lcdInteractionInputChanged = true;
 		serviceUserSysexProgress();
 		serviceSysexDumpExport();
+		if(m_sequencerView && (m_sequencerView->isOpen()
+			|| getProcessor().getConfig().getBoolValue("sequencerViewOpen", false)))
+		{
+			// Open a board left open last time once the bridge runs on its firmware.
+			const auto bridge = getRamBridge();
+			if(!m_sequencerView->isOpen() && bridge && bridge->isAvailable())
+				m_sequencerView->setOpen(true);
+			m_sequencerView->tick(bridge, nowMilliseconds);
+		}
 		if(m_lcdInteractionInputChanged)
 			updateLcdInteractionState();
 
