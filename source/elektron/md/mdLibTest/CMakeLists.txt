@@ -233,6 +233,17 @@ set_tests_properties(mdPlusDriveFirmwareTest PROPERTIES
 	LABELS "Integration;FirmwareTest;Uw" SKIP_RETURN_CODE 77 TIMEOUT 600)
 set_property(TARGET mdPlusDriveFirmwareTest PROPERTY FOLDER "Elektron/test")
 
+# Manual acceptance test with locally supplied firmware images and recipes; see the file.
+add_executable(cfwFirmwareTest cfwFirmwareTest.cpp)
+target_link_libraries(cfwFirmwareTest PRIVATE mdLib)
+set_property(TARGET cfwFirmwareTest PROPERTY FOLDER "Elektron/test")
+
+add_executable(mdCfwTest mdCfwTest.cpp)
+target_link_libraries(mdCfwTest PRIVATE mdLib)
+add_test(NAME mdCfwTest COMMAND mdCfwTest)
+set_tests_properties(mdCfwTest PROPERTIES LABELS "UnitTest")
+set_property(TARGET mdCfwTest PROPERTY FOLDER "Elektron")
+
 add_executable(mdStateTest mdStateTest.cpp)
 target_link_libraries(mdStateTest PRIVATE mdLib)
 add_test(NAME mdStateTest COMMAND mdStateTest)

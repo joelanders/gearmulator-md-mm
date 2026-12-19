@@ -2,16 +2,19 @@
 
 #include "jucePluginEditorLib/pluginProcessor.h"
 #include "mdComputerKeyboard.h"
+#include "mdCustomFirmware.h"
 #include "mdPanelMidiService.h"
 #include "mdLib/mdtypes.h"
 #include "synthLib/performanceReport.h"
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace mdJucePlugin
@@ -34,6 +37,8 @@ namespace mdJucePlugin
 			juce::File standalonePlusDriveFile;
 			// Where a project that fails to load is kept. Ephemeral instances without one keep none.
 			std::optional<std::string> rescueFolder;
+			// Where custom firmware packages are installed. Ephemeral instances without one have none.
+			std::optional<std::string> firmwareFolder;
 		};
 
 	    AudioPluginAudioProcessor();
@@ -103,6 +108,26 @@ namespace mdJucePlugin
 		// The rescue file written for the last project that failed to load, or empty.
 		std::string getRescuedProjectPath() const;
 
+		// Custom firmware (mdCustomFirmware.h). getFirmwareNames() lists the official OS first, then the installed
+		// packages; the project saves the choice. Message thread, unless noted.
+		const customFirmware::Store& getFirmwareStore() const { return *m_firmwareStore; }
+		// The id of each entry of getFirmwareNames(): empty for the official OS, else the package's name.
+		std::vector<std::string> getFirmwareIds() const;
+		// Lists the packages installed since the list was made. The running firmware keeps its index.
+		void refreshInstalledFirmware();
+		// The official image custom firmware is built from. Empty if there is none. Any thread.
+		std::vector<uint8_t> getOfficialFirmwareImage() const;
+		// Switches the running machine to another firmware and carries its memory over. The project as it was
+		// before is written to a file first, named in _result. _image is the image of a custom firmware if it was
+		// built already, else it is built here.
+		bool switchFirmware(uint32_t _index, std::shared_ptr<const std::vector<uint8_t>> _image,
+			std::string& _result);
+		// One background job at a time for the firmware page: fetching the release list, downloading, building.
+		// False while one runs. The job stops early once _cancel is set, which closing the plug-in does.
+		bool startFirmwareJob(std::function<void(const std::atomic<bool>& _cancel)> _job);
+		// The custom firmware the last loaded project runs but which is not installed here, or empty.
+		std::string getMissingFirmware() const;
+
 	private:
 		static BusesProperties createBusesProperties();
 		bool isBusesLayoutSupported(const BusesLayout& _layout) const override;
@@ -111,7 +136,8 @@ namespace mdJucePlugin
 			bool _ephemeralConfig,
 			std::optional<std::string> _deviceHomePath = std::nullopt,
 			juce::File _standalonePlusDriveFile = {},
-			std::optional<std::string> _rescueFolder = std::nullopt);
+			std::optional<std::string> _rescueFolder = std::nullopt,
+			std::optional<std::string> _firmwareFolder = std::nullopt);
 		// Prepare a cold reboot of the live Machinedrum from its own project state,
 		// optionally with a replacement +Drive, then commit it only if nothing
 		// changed meanwhile.
@@ -128,6 +154,8 @@ namespace mdJucePlugin
 		bool serviceStateRestoreFailure();
 		void recordStandaloneStartupDiagnostics();
 		void reportProjectStateRestoreFailure(const std::string& _error);
+		void initializeFirmwareImages(const std::optional<std::string>& _folder);
+		bool hasFirmwareChunk(const std::vector<uint8_t>& _sourceBuffer) const;
 		// Writes the project handed in by setStateInformation to a rescue file, once per failed restore.
 		bool rescueUnloadedState(uint64_t _generation, std::string& _path);
 		void timerCallback() override;
@@ -156,6 +184,20 @@ namespace mdJucePlugin
 		md::PanelRowMixer m_panelRows;
 		std::unique_ptr<panelMidi::Service> m_panelMidi;
 		std::unique_ptr<computerKeyboard::Map> m_computerKeyboard;
+
+		std::unique_ptr<customFirmware::Store> m_firmwareStore;
+		mutable std::mutex m_firmwareMutex;
+		std::vector<std::string> m_firmwareIds;							// parallel to getFirmwareNames()
+		std::shared_ptr<const std::vector<uint8_t>> m_firmwareImage;	// the running custom firmware
+		std::optional<uint64_t> m_runningFirmwareFingerprint;			// of the device that runs now
+		// What switchFirmware() hands to the device it creates: the image and the memory of the machine.
+		std::optional<uint32_t> m_firmwareSwitchIndex;
+		std::shared_ptr<const std::vector<uint8_t>> m_firmwareSwitchImage;
+		std::vector<uint8_t> m_firmwareSwitchState;
+		std::string m_missingFirmware;
+		std::thread m_firmwareJob;
+		std::atomic<bool> m_firmwareJobRunning{false};
+		std::atomic<bool> m_firmwareJobCancel{false};
 		JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioPluginAudioProcessor)
 	};
 }

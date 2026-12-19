@@ -1,5 +1,7 @@
 #include "mdromloader.h"
 
+#include "mdcfw.h"
+
 namespace md
 {
 	Rom RomLoader::findROM()
@@ -39,14 +41,49 @@ namespace md
 		if(_data.size() != g_romSize)
 			return false;
 
-		uint64_t fingerprint = 14695981039346656037ull;
-		for(const auto byte : _data)
-		{
-			fingerprint ^= byte;
-			fingerprint *= 1099511628211ull;
-		}
-
 		// Accept only a supported image for the requested product.
-		return isSupportedImage(_data.size(), fingerprint, _model);
+		return isSupportedImage(_data.size(), fingerprint(_data), _model);
+	}
+
+	bool RomLoader::isCustomFirmwareImage(const std::vector<uint8_t>& _data,
+		const MachineModel _model)
+	{
+		if(_data.size() != g_romSize)
+			return false;
+		const bool mm = _model == MachineModel::Monomachine;
+		if(fingerprint(_data.data(), cfw::g_osImageRomOffset)
+			!= (mm ? g_mmBootLoaderFingerprint : g_mdBootLoaderFingerprint))
+			return false;
+		if(fingerprint(_data.data() + cfw::g_osImageRomEnd, _data.size() - cfw::g_osImageRomEnd)
+			!= (mm ? g_mmAboveOsFingerprint : g_mdAboveOsFingerprint))
+			return false;
+		return !isRomForModel(_data, _model);
+	}
+
+	bool RomLoader::isAcceptedImage(const std::vector<uint8_t>& _data,
+		const MachineModel _model)
+	{
+		return isRomForModel(_data, _model) || isCustomFirmwareImage(_data, _model);
+	}
+
+	uint64_t RomLoader::fingerprint(const uint8_t* const _data, const size_t _size)
+	{
+		uint64_t result = 14695981039346656037ull;
+		for(size_t i = 0; i < _size; ++i)
+		{
+			result ^= _data[i];
+			result *= 1099511628211ull;
+		}
+		return result;
+	}
+
+	uint64_t RomLoader::fingerprint(const std::vector<uint8_t>& _data)
+	{
+		return fingerprint(_data.data(), _data.size());
+	}
+
+	uint64_t RomLoader::officialFingerprint(const MachineModel _model)
+	{
+		return _model == MachineModel::Monomachine ? g_mmOs132bFingerprint : g_mdOs163Fingerprint;
 	}
 }

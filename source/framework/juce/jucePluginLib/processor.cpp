@@ -1707,6 +1707,14 @@ namespace pluginLib
 		return true;
 	}
 
+	void Processor::addFirmwareImages(std::vector<std::string> _names)
+	{
+		if (_names.empty())
+			return;
+		m_firmwareNames.insert(m_firmwareNames.end(), std::make_move_iterator(_names.begin()), std::make_move_iterator(_names.end()));
+		evFirmwareChanged.retain(m_firmwareIndex);
+	}
+
 	bool Processor::rescanFirmwareAndReboot()
 	{
 		auto names = findNewFirmwareImages();

@@ -1,5 +1,6 @@
 #include "mddevice.h"
 
+#include "mdcfw.h"
 #include "mdstate.h"
 #include "mdromloader.h"
 #include "mdtypes.h"
@@ -40,19 +41,28 @@ namespace
 		return data;
 	}
 
+	// A custom firmware gets a cache of its own, so that instances running it and instances
+	// running the official OS do not replace each other's.
 	std::string mdFlashCacheFilename(const std::string& _homePath,
-		const md::MachineModel _model)
+		const md::MachineModel _model, const std::vector<uint8_t>& _romData)
 	{
 		if(_model != md::MachineModel::Machinedrum || _homePath.empty())
 			return {};
-		return baseLib::filesystem::validatePath(_homePath)
-			+ "nvram/md-uw-1.63-factory-v2.cache";
+		const auto folder = baseLib::filesystem::validatePath(_homePath) + "nvram/";
+		if(!_romData.empty() && md::RomLoader::isCustomFirmwareImage(_romData, _model))
+		{
+			char name[64];
+			std::snprintf(name, sizeof(name), "md-uw-cfw-%016llx-factory-v2.cache",
+				static_cast<unsigned long long>(md::RomLoader::fingerprint(_romData)));
+			return folder + name;
+		}
+		return folder + "md-uw-1.63-factory-v2.cache";
 	}
 
 	std::string mdFlashCacheFilename(const synthLib::DeviceCreateParams& _params,
 		const md::MachineModel _model)
 	{
-		return mdFlashCacheFilename(_params.homePath, _model);
+		return mdFlashCacheFilename(_params.homePath, _model, _params.romData);
 	}
 
 	struct InitialMdFlash
@@ -73,7 +83,7 @@ namespace
 		if(!_params.romData.empty())
 		{
 			md::Rom supplied(_params.romData, _params.romName);
-			if(supplied.isValid() && md::RomLoader::isRomForModel(
+			if(supplied.isValid() && md::RomLoader::isAcceptedImage(
 				supplied.data(), _model))
 				rom = std::move(supplied);
 		}
@@ -111,7 +121,7 @@ namespace
 		if(!_romData.empty())
 		{
 			md::Rom rom(_romData, _romName);
-			if(rom.isValid() && md::RomLoader::isRomForModel(rom.data(), _model))
+			if(rom.isValid() && md::RomLoader::isAcceptedImage(rom.data(), _model))
 				return rom;
 		}
 		return md::RomLoader::findROM(_model);
@@ -248,7 +258,7 @@ namespace md
 		const auto patchRam = stateHardware->copyPatchRam();
 		if(m_model == MachineModel::Monomachine)
 			return encodeState(_state, patchRam, m_model, _type,
-				stateHardware->copyUserFlash());
+				stateHardware->copyUserFlash(), stateHardware->firmwareFingerprint());
 		// Empty when no +Drive is installed: such states stay version 4.
 		const auto plusDrive = stateHardware->copyPlusDriveData();
 		std::vector<uint8_t> factoryBaseline;
@@ -280,6 +290,50 @@ namespace md
 		return finishStateTransaction(*transaction) && preparationSucceeded;
 	}
 
+	bool Device::encodeFirmwareMigrationState(std::vector<uint8_t>& _state,
+		const std::vector<uint8_t>& _targetRom, std::string& _error) const
+	{
+		_error.clear();
+		if(!RomLoader::isAcceptedImage(_targetRom, m_model))
+		{
+			_error = "The firmware image is not one this machine can run.";
+			return false;
+		}
+		if(isProjectStateRestorePending() || hasDeferredStateRestore())
+		{
+			_error = "Wait until the project has finished loading.";
+			return false;
+		}
+		const auto patchRam = m_hardware->copyPatchRam();
+		if(m_model == MachineModel::Monomachine)
+		{
+			if(!encodeState(_state, patchRam, m_model, synthLib::StateTypeGlobal,
+				m_hardware->copyUserFlash(), RomLoader::fingerprint(_targetRom)))
+			{
+				_error = "The machine's memory could not be read.";
+				return false;
+			}
+			return true;
+		}
+
+		// The OS update rewrites the OS region and nothing else. A complete image needs no
+		// factory baseline of the new firmware.
+		auto flash = m_hardware->copyFlashData();
+		if(flash.size() != g_romSize)
+		{
+			_error = "The machine's flash could not be read.";
+			return false;
+		}
+		std::copy(_targetRom.begin(), _targetRom.begin() + cfw::g_osImageRomEnd, flash.begin());
+		if(!encodeState(_state, patchRam, flash, _targetRom, _targetRom, m_model,
+			synthLib::StateTypeGlobal, m_hardware->copyPlusDriveData()))
+		{
+			_error = "The machine's memory could not be read.";
+			return false;
+		}
+		return true;
+	}
+
 	bool Device::StateTransactionImpl::prepare()
 	{
 		// Release an interrupted candidate before constructing the replacement. Both
@@ -299,6 +353,11 @@ namespace md
 	{
 		if(!_state)
 			return {};
+		if(m_skipNextHandedOverState)
+		{
+			m_skipNextHandedOverState = false;
+			return {};
+		}
 		FactoryFlashSnapshot factoryFlash;
 		if(m_model == MachineModel::Machinedrum)
 			(void)m_hardware->copyFactoryFlashSnapshot(factoryFlash);
@@ -408,9 +467,13 @@ namespace md
 		bool containsFlash = false;
 		if(_context->m_model == MachineModel::Monomachine)
 		{
+			const auto stateRom = loadStateRom(_context->m_romData, _context->m_romName,
+				_context->m_model);
+			if(!stateRom.isValid())
+				return fail("The Monomachine firmware needed to restore this project is unavailable or invalid.");
 			DecodedState decoded;
-			if(!decodeState(decoded, _state, {}, _context->m_model, _type))
-				return fail("The Monomachine project payload is invalid or incompatible.");
+			if(!decodeState(decoded, _state, stateRom.data(), _context->m_model, _type))
+				return fail("The Monomachine project payload is corrupt, incompatible, or belongs to different firmware.");
 			patchRam = std::move(decoded.patchRam);
 			initialFlash = std::move(decoded.userFlash);
 			containsFlash = decoded.containsFlash;
@@ -428,7 +491,8 @@ namespace md
 			containsFlash = decoded.containsFlash;
 			const bool containsPlusDrive = decoded.containsPlusDrive;
 			auto factory = loadInitialMdFlash(stateRom,
-				mdFlashCacheFilename(_context->m_homePath, _context->m_model));
+				mdFlashCacheFilename(_context->m_homePath, _context->m_model,
+					_context->m_romData));
 			if(factory.cache.empty() && !_factoryFlash.cache.empty())
 			{
 				if(!decodeFactoryFlashCache(factory.flash, _factoryFlash.cache,

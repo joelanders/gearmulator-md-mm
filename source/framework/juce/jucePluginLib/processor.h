@@ -225,6 +225,8 @@ namespace pluginLib
 		const std::vector<std::string>& getFirmwareNames() const { return m_firmwareNames; }
 		uint32_t getFirmwareIndex() const { return m_firmwareIndex; }
 		bool selectFirmware(uint32_t _index);
+		// Appends images that became available later, without a reboot. Listed images keep their index
+		void addFirmwareImages(std::vector<std::string> _names);
 
 		// retained, a listener gets the current index when it is added. A state loaded by the host invokes it on the
 		// host's thread. Also invoked when rescanFirmwareAndReboot() found new images: without one before, the selected

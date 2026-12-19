@@ -1,0 +1,43 @@
+<template name="tus_settings_firmware_Monomachine">
+<head>
+</head>
+<body>
+	<div class="settings-page">
+	<h1>Firmware</h1>
+	<settingsspacer1/>
+	<label>Run emuyia's custom firmware instead of the official OS. The plug-in builds it from your official firmware image and the recipe she publishes, as her patcher does, so no firmware is downloaded. Each project remembers which firmware it runs.</label>
+	<settingsspacer1/>
+	<div class="settings-hlayout">
+		<label>Running:</label>
+		<combo id="firmwareInstalled" class="settings-combo-small" style="width: 24em;">
+			<combotext>Official OS</combotext>
+		</combo>
+	</div>
+	<settingsspacer1/>
+	<label id="firmwareNotes" style="display: block;">-</label>
+
+	<settingsspacer1/>
+	<h2>Custom firmware releases</h2>
+	<label>Custom firmware is made by emuyia, not by Gearmulator. Its features and changes are described on her releases page.</label>
+	<settingsspacer1/>
+	<div class="settings-hlayout">
+		<button id="btFirmwareCheck" class="button">Check for releases</button>
+		<button id="btFirmwareReleasesPage" class="button">Open releases page</button>
+		<button id="btFirmwareFolder" class="button">Show folder</button>
+	</div>
+	<settingsspacer1/>
+	<div class="settings-hlayout">
+		<combo id="firmwareReleases" class="settings-combo-small" style="width: 22em;">
+			<combotext>-</combotext>
+		</combo>
+		<button id="btFirmwareInstall" class="button">Install</button>
+	</div>
+	<settingsspacer1/>
+	<div class="settings-hlayout">
+		<button id="btFirmwareInstallFile" class="button">Install from file...</button>
+	</div>
+	<settingsspacer1/>
+	<label id="firmwareStatus" style="display: block;"> </label>
+	</div>
+</body>
+</template>

@@ -32,6 +32,7 @@ set(SOURCES
 	mdProductSkinPolicy.h
 	mdProductSkins.h
 	mdPluginProcessor.cpp mdPluginProcessor.h
+	mdCustomFirmware.cpp mdCustomFirmware.h
 	mdStandalonePlusDrivePersistence.cpp mdStandalonePlusDrivePersistence.h
 	mdStorageImage.cpp mdStorageImage.h
 	mdPluginEntry.cpp
@@ -47,6 +48,7 @@ set(SOURCES
 	skins/mmSfx60/mmSfx60.rcss
 	mdSettingsPanelFeel.cpp mdSettingsPanelFeel.h
 	mdSettingsKeyboard.cpp mdSettingsKeyboard.h
+	mdSettingsFirmware.cpp mdSettingsFirmware.h
 	mdSettingsPanelMidi.cpp mdSettingsPanelMidi.h
 	mdSettingsAudioInput.cpp mdSettingsAudioInput.h
 )
@@ -73,11 +75,13 @@ juce_add_binary_data(mdJucePlugin_BinaryData SOURCES
 	${COMMON_ASSETS} "tus_settings_gui_Machinedrum.rml"
 	"tus_settings_panelmidi_Machinedrum.rml"
 	"tus_settings_keyboard_Machinedrum.rml"
+	"tus_settings_firmware_Machinedrum.rml"
 	"tus_settings_dspaudio_Machinedrum.rml" ${MD_SKIN_ASSETS})
 juce_add_binary_data(mmJucePlugin_BinaryData SOURCES
 	${COMMON_ASSETS} "tus_settings_gui_Monomachine.rml"
 	"tus_settings_panelmidi_Monomachine.rml"
 	"tus_settings_keyboard_Monomachine.rml"
+	"tus_settings_firmware_Monomachine.rml"
 	"tus_settings_dspaudio_Monomachine.rml" ${MM_SKIN_ASSETS})
 
 if(APPLE)
@@ -408,6 +412,17 @@ if(BUILD_TESTING)
 		COMMAND mdStandalonePlusDrivePersistenceTest)
 	set_tests_properties(mdStandalonePlusDrivePersistenceTest PROPERTIES
 		LABELS "UnitTest" TIMEOUT 60)
+
+	# Manual: needs the official firmware images and custom firmware packages, see the file.
+	add_executable(mdCustomFirmwareTest mdCustomFirmwareTest.cpp)
+	target_link_libraries(mdCustomFirmwareTest PRIVATE
+		mdJucePlugin jucePluginEditorLib mdLib juce_plugin_modules
+		juce::juce_opengl)
+	target_include_directories(mdCustomFirmwareTest PRIVATE
+		${CMAKE_CURRENT_SOURCE_DIR}/../../..)
+	target_compile_definitions(mdCustomFirmwareTest PRIVATE
+		JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
+	set_property(TARGET mdCustomFirmwareTest PROPERTY FOLDER "Elektron/test")
 
 	add_executable(mdProjectStateRestoreTest mdProjectStateRestoreTest.cpp)
 	target_link_libraries(mdProjectStateRestoreTest PRIVATE

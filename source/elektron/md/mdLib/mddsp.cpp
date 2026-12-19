@@ -318,11 +318,24 @@ namespace md
 		// a word in HRX, advance the target DSP until the previous word drains, bounded by the
 		// scheduler clamp. This preserves receive ordering without a wall-clock
 		// wait or an unbounded host-side FIFO.
+		//
+		// A DSP whose own transmit word is still waiting for the host may not read HRX until the host has taken
+		// that word, and the host is the caller here, so it cannot. Running such a DSP on to the clamp only moves
+		// it up to a millisecond ahead of the host, which then waits that long for each word it sends back. The
+		// loader of the Monomachine custom firmware streams its LZMA blocks this way and booted in 32 s of machine
+		// time instead of a few. The stock firmwares drain HRX within a few hundred cycles, so after
+		// g_blockedTxDrainCycles with the transmit word still waiting the host word stays in the host latch
+		// (TXDE stays clear until HRX drains), as on the chip.
+		constexpr uint64_t g_blockedTxDrainCycles = 1024;
 		const uint64_t startCycle = m_dsp.getCycles();
 		const uint64_t clampStop = startCycle
 			+ schedInlineClamp(m_hardware.getModel());
 		while(hdi08().hasRXData() && m_dsp.getCycles() < clampStop)
+		{
+			if(hdi08().hasTX() && m_dsp.getCycles() - startCycle >= g_blockedTxDrainCycles)
+				break;
 			m_dsp.exec();
+		}
 #if MD_TRANSPORT_DIAGNOSTICS
 		m_hardware.recordInlineHdi08Run(m_index, startCycle, clampStop,
 			!hdi08().hasRXData());

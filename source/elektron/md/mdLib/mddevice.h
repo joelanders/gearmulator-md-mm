@@ -100,6 +100,18 @@ namespace md
 			std::shared_ptr<const std::vector<uint8_t>> _state,
 			synthLib::StateType _type) override;
 		bool finishStateTransaction(synthLib::Device::StateTransaction& _transaction) override;
+
+		// A state for a device that runs _targetRom, holding what this machine holds the way an
+		// OS update on the machine keeps it: kits, patterns, songs and globals, the Monomachine's
+		// DigiPRO flash, and the Machinedrum's flash outside the OS region and its +Drive. The
+		// firmware decides what it makes of data written by another OS.
+		bool encodeFirmwareMigrationState(std::vector<uint8_t>& _state,
+			const std::vector<uint8_t>& _targetRom, std::string& _error) const;
+		// The plug-in creates a device for another firmware image with its state in place already.
+		// The framework then hands it the state of the device it replaces, which belongs to the
+		// other image: this device skips that one state, without reporting a failed restore.
+		void skipNextHandedOverState() { m_skipNextHandedOverState = true; }
+
 		std::shared_ptr<const PreparationContext> getPreparationContext() const
 		{
 			return m_preparationContext;
@@ -289,5 +301,6 @@ namespace md
 		bool m_sysexStarted = false;
 		bool m_sysexPendingCancelled = false;
 		uint64_t m_deferredStateGeneration = 0;
+		bool m_skipNextHandedOverState = false;
 	};
 }
