@@ -399,6 +399,10 @@ namespace mdJucePlugin
 			{
 				return m_controller.sendTrackMute(_track, _muted);
 			});
+		m_sequencerView->setSelectPattern([this](const int _pattern)
+		{
+			m_controller.selectPattern(_pattern);
+		});
 		// A board opened again in the same session shows what it showed.
 		auto& processor = dynamic_cast<AudioPluginAudioProcessor&>(getProcessor());
 		m_boardTracksLoads = processor.boardTracksLoads();

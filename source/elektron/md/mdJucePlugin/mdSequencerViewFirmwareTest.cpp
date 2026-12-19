@@ -1,6 +1,7 @@
 // The pattern board in the real editor on the real firmware: open it, then click, double-click, drag and scroll in it
 // through RmlUi, and check what lands in the emulated machine's RAM: trigs, locks on one track and on several, and kit
-// values, which go through the plugin's parameters. Built once per product, as each links its own skin:
+// values, which go through the plugin's parameters; the patterns: another one shown, edited and lengthened while the
+// machine plays its own, then launched. Built once per product, as each links its own skin:
 // mdSequencerViewFirmwareTest reads GEARMULATOR_MD_FIRMWARE_BIN, mmSequencerViewFirmwareTest
 // GEARMULATOR_MM_FIRMWARE_BIN. With GEARMULATOR_SEQUENCER_SNAPSHOT_DIR set, the board is also painted to
 // <dir>/board_<md|mm>.png.
@@ -825,6 +826,120 @@ namespace
 		require(!model.trackView(0).open && !model.trackView(model.tracks() - 1).open,
 			"the ruler's arrow did not close every track");
 		std::cout << "  the ruler's toggles and arrow act on every track\n";
+
+		// Patterns. The pattern button opens all 128; a click on one shows it and the board stops following the
+		// machine's. Edits and the length go to the pattern shown, while the machine plays its own undisturbed; the
+		// launch triangle makes the machine play the pattern shown, at its own pattern's end.
+		const auto playState = [&] { return SequencerViewTestAccess::bridge(*editor)->latestPlay(); };
+		require(model.shownPattern() == pattern && model.following(), "the board does not follow the machine");
+		board.click(board.centre(model.patternButton()));
+		board.settle(2);
+		require(model.patternsOpen(), "the pattern button did not open the patterns");
+		const auto shown = (pattern + 9) % SequencerModel::g_patterns;
+		const auto shownCell = model.patternCell(shown);
+		board.move(board.point(shownCell.x + 3.0f, shownCell.y + shownCell.h / 2));
+		board.settle(1);
+		snapshot("_patterns");
+		board.click(board.point(shownCell.x + SequencerModel::g_patternLaunch + 6.0f, shownCell.y + shownCell.h / 2));
+		board.settle(4);
+		require(!model.patternsOpen() && model.shownPattern() == shown && !model.following()
+			&& model.view().pattern == shown,
+			"a click in the patterns did not show " + SequencerModel::patternName(shown));
+		require(playState().pattern == pattern, "showing a pattern changed the machine's");
+		const auto machineBefore = machine.readPattern(pattern);
+
+		// A trig on the pattern shown, and its length eight steps longer, or shorter from 64.
+		int freeTrack = -1, freeStep = -1;
+		for(int t = 0; t < model.tracks() && freeStep < 0; ++t)
+			for(int s = 0; s < model.steps() && freeStep < 0; ++s)
+				if(!model.trig(t, s))
+				{
+					freeTrack = t;
+					freeStep = s;
+				}
+		require(freeStep >= 0, "no free step on " + SequencerModel::patternName(shown));
+		board.doubleClick(cell(freeTrack, freeStep));
+		board.settle(4);
+		require(trig(machine.readPattern(shown), freeTrack, freeStep) && model.trig(freeTrack, freeStep),
+			"no trig on the pattern shown");
+		const auto shownLength = model.steps();
+		const auto newLength = shownLength > 56 ? shownLength - 8 : shownLength + 8;
+		const auto lengthAt = board.centre(model.lengthBox());
+		board.drag(lengthAt, {lengthAt.x, lengthAt.y - static_cast<float>(newLength - shownLength)
+			* SequencerModel::g_lengthDrag * ratio});
+		board.settle(4);
+		require(machine.readPattern(shown).length == newLength && model.steps() == newLength, "the length box set "
+			+ std::to_string(machine.readPattern(shown).length) + " steps, not " + std::to_string(newLength));
+		const auto machineAfter = machine.readPattern(pattern);
+		require(machineAfter.trigs == machineBefore.trigs && machineAfter.length == machineBefore.length
+			&& machineAfter.rowCount == machineBefore.rowCount,
+			"an edit to the pattern shown reached the machine's");
+		std::cout << "  " << SequencerModel::patternName(shown) << " shown: a trig on track " << freeTrack + 1
+			<< " step " << freeStep + 1 << ", length " << shownLength << " -> " << newLength << '\n';
+
+		// Playing: the machine plays its pattern while the board shows the other, with no playhead on it; an edit
+		// lands there all the same.
+		board.down(board.centre(model.playButton()));
+		board.settle(3);
+		board.up();
+		board.settle(30);
+		require(model.playing() && model.playStep() < 0 && playState().pattern == pattern
+			&& model.shownPattern() == shown, "playing, the board left the pattern shown or put a playhead on it");
+		const auto followAt = model.followButton();
+		require(!followAt.empty(), "no way back to the machine's pattern");
+		board.doubleClick(cell(freeTrack, freeStep));
+		board.settle(4);
+		require(!trig(machine.readPattern(shown), freeTrack, freeStep) && playState().pattern == pattern,
+			"an edit while playing did not land, or moved the machine");
+
+		// The launch triangle cues it; the machine takes it at its pattern's end, and the board follows again.
+		board.click(board.centre(model.launchButton()));
+		board.settle(2);
+		require(model.cued() == shown, "the launch triangle did not cue the pattern");
+		snapshot("_cued");
+		int lastStep = -1;
+		for(int waited = 0; playState().pattern != shown; ++waited)
+		{
+			require(waited < 1500, "the machine did not take the launched pattern");
+			lastStep = playState().step;
+			board.settle(1);
+		}
+		board.settle(4);
+		require(model.following() && model.cued() < 0 && model.playStep() >= 0 && model.followButton().empty(),
+			"the board does not follow the launched pattern");
+		std::cout << "  launched " << SequencerModel::patternName(shown) << " while "
+			<< SequencerModel::patternName(pattern) << " played; it started after step " << lastStep + 1 << '\n';
+		snapshot("_launched");
+
+		// Showing the first pattern again, then back to the machine's with the button that offers it.
+		board.click(board.centre(model.patternButton()));
+		board.settle(2);
+		board.click(board.centre(model.patternCell(pattern)));
+		board.settle(4);
+		require(model.shownPattern() == pattern && !model.following(), "the first pattern not shown again");
+		board.click(board.centre(model.followButton()));
+		board.settle(4);
+		require(model.shownPattern() == shown && model.following() && model.view().pattern == shown,
+			"the button did not go back to the machine's pattern");
+		board.down(board.centre(model.playButton()));
+		board.settle(3);
+		board.up();
+		board.settle(60);
+		require(!model.playing(), "the play button did not stop");
+
+		// Stopped, the machine takes a launched pattern at once: from the patterns, the first one back.
+		board.click(board.centre(model.patternButton()));
+		board.settle(2);
+		const auto firstCell = model.patternCell(pattern);
+		board.click(board.point(firstCell.x + 3.0f, firstCell.y + firstCell.h / 2));
+		board.settle(10);
+		require(playState().pattern == pattern && model.patternsOpen(), "a launch in the patterns did not choose "
+			+ SequencerModel::patternName(pattern));
+		board.click(board.point(firstCell.x + SequencerModel::g_patternLaunch + 6.0f, firstCell.y + firstCell.h / 2));
+		board.settle(4);
+		require(model.following() && model.view().pattern == pattern && model.cued() < 0,
+			"not back on the first pattern");
+		std::cout << "  " << SequencerModel::patternName(pattern) << " launched again while stopped, and followed\n";
 
 		// The play button plays and stops; the playhead follows.
 		require(model.playStep() < 0, "playhead shown while stopped");

@@ -5,8 +5,14 @@
 //   pattern bytes;
 // - deleting a trig that holds locks, from the panel and through the bridge, leaves identical pattern bytes;
 // - while playing, a trig added two steps ahead is heard and a step locked to volume 0 is silent;
-// - edits submitted from another thread while the machine runs match a plain model of the same rules.
+// - edits submitted from another thread while the machine runs match a plain model of the same rules;
+// - SET STATUS chooses the pattern played, stopped, in the scale setup and in record mode, and while playing at the
+//   playing pattern's end;
+// - edits to a pattern that is not playing leave the playing one and its sequence alone, and are heard once chosen;
+// - a length set through the bridge leaves the bytes the panel's scale setup leaves, MD pages included, and the
+//   sequencer keeps to a length changed while it plays.
 #include "mdLib/mddevice.h"
+#include "mdLib/mdmidiprotocol.h"
 #include "mdLib/mdpanel.h"
 #include "mdLib/mdromloader.h"
 #include "baseLib/filesystem.h"
@@ -124,6 +130,16 @@ namespace
 				require(hardware().trySendPanelEvent(*command, _steps > 0 ? uint8_t{1} : uint8_t{0xff}), "encoder rejected");
 				seconds(0.03);
 			}
+		}
+
+		// A SysEx message into the machine's MIDI input, as the plugin's editor sends one.
+		void sysex(const std::vector<uint8_t>& _message)
+		{
+			synthLib::SMidiEvent ev(synthLib::MidiEventSource::Editor);
+			ev.sysex.assign(_message.begin(), _message.end());
+			m_midiIn.push_back(ev);
+			render(256);
+			m_midiIn.clear();
 		}
 
 		void submit(const md::RamEdit& _edit)
@@ -414,6 +430,370 @@ namespace
 			<< after.rowCount << " rows\n";
 	}
 
+	// MD: a pattern's per-track accent, slide and swing words for steps 1-32, outside its two records.
+	constexpr uint32_t g_mdTrackWords = 0x16bdc0;
+	constexpr uint32_t g_mdTrackWordsStride = 0xcc;
+
+	// Everything a length edit may touch: the pattern's records, and on the MD its per-track words.
+	std::vector<uint8_t> lengthBytes(Machine& _m, const int _pattern)
+	{
+		auto mem = _m.memory();
+		auto bytes = _m.bridge().readPatternBytes(mem, _pattern);
+		if(_m.model() == md::MachineModel::Machinedrum)
+			for(uint32_t i = 0; i < g_mdTrackWordsStride; ++i)
+				bytes.push_back(mem.read8(g_mdTrackWords + static_cast<uint32_t>(_pattern) * g_mdTrackWordsStride + i));
+		return bytes;
+	}
+
+	void writeLengthBytes(Machine& _m, const int _pattern, const std::vector<uint8_t>& _bytes)
+	{
+		auto mem = _m.memory();
+		auto& bridge = _m.bridge();
+		bridge.writePatternBytes(mem, _pattern, _bytes);
+		if(_m.model() != md::MachineModel::Machinedrum)
+			return;
+		const auto& l = bridge.layout();
+		for(uint32_t i = 0; i < g_mdTrackWordsStride; ++i)
+			mem.write8(g_mdTrackWords + static_cast<uint32_t>(_pattern) * g_mdTrackWordsStride + i,
+				_bytes[l.patternBytes + l.extBytes + i]);
+	}
+
+	// Puts back what lengthBytes() read, through the bridge for the length, so the MM's copies of it follow.
+	void restoreLengthBytes(Machine& _m, const int _pattern, const std::vector<uint8_t>& _bytes)
+	{
+		writeLengthBytes(_m, _pattern, _bytes);
+		auto mem = _m.memory();
+		const auto& l = _m.bridge().layout();
+		_m.bridge().setLength(mem, _pattern, std::clamp<int>(_bytes[l.length], md::RamBridge::g_minLength, l.steps));
+	}
+
+	std::string firstDifference(const std::vector<uint8_t>& _a, const std::vector<uint8_t>& _b)
+	{
+		for(size_t i = 0; i < std::min(_a.size(), _b.size()); ++i)
+			if(_a[i] != _b[i])
+				return "byte " + std::to_string(i) + ": " + std::to_string(_a[i]) + " vs " + std::to_string(_b[i]);
+		return _a.size() == _b.size() ? "none" : "sizes";
+	}
+
+	md::RamEdit lengthEdit(const int _pattern, const int _length)
+	{
+		md::RamEdit e;
+		e.kind = md::RamEdit::Kind::Length;
+		e.pattern = static_cast<uint8_t>(_pattern);
+		e.value = static_cast<uint8_t>(_length);
+		return e;
+	}
+
+	// The panel's scale setup: Function and Scale open it, Up and Down step the length, and on the MD Right moves to
+	// the scale, where Up adds a page.
+	void scaleSetup(Machine& _m, const std::vector<PanelControl>& _keys)
+	{
+		_m.hold(PanelControl::Function);
+		_m.press(PanelControl::Scale);
+		_m.release();
+		for(const auto key : _keys)
+			_m.press(key);
+		_m.press(PanelControl::Exit);
+	}
+
+	// A length set through the bridge leaves the bytes the panel's scale setup leaves. On the MD the pattern starts on
+	// one page, every step of the first record distinct and the second record full of other bytes, so every step a new
+	// page takes, or keeps, is checked; the second record's trigs are there on both new pages, on neither, or on one.
+	void testLength(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		const auto& l = bridge.layout();
+		const bool mdModel = _m.model() == md::MachineModel::Machinedrum;
+		constexpr int pattern = 0;
+		const auto original = lengthBytes(_m, pattern);
+		const auto base = l.patternBase + static_cast<uint32_t>(pattern) * l.patternStride;
+		const auto ext = l.extBase + static_cast<uint32_t>(pattern) * l.extStride;
+
+		uint32_t seed = 12345;
+		const auto next = [&seed] { seed = seed * 1103515245u + 12345u; return static_cast<uint8_t>(seed >> 16); };
+		if(mdModel)
+		{
+			for(uint32_t i = 0; i < 0x40; ++i)
+			{
+				mem.write8(base + i, next());	// trigs, steps 1-32
+				mem.write8(ext + i, next());	// and 33-64
+			}
+			for(uint32_t i = 0; i < 12; ++i)
+			{
+				mem.write8(base + 0x80 + i, next());	// accent, slide and swing words
+				mem.write8(ext + 0x40 + i, next());
+			}
+			for(uint32_t i = 0; i < 0xc0; ++i)
+			{
+				mem.write8(g_mdTrackWords + pattern * g_mdTrackWordsStride + 0x0c + i, next());
+				mem.write8(ext + 0x84c + i, next());
+			}
+			// Three lock rows, every step of the first record locked to its own value and the second record's cells
+			// to others.
+			for(uint32_t i = 0; i < 0x40; ++i)
+				mem.write8(base + 0x40 + i, 0);
+			mem.write8(base + 0x40 + 3, 0x07);
+			for(int r = 0; r < 3; ++r)
+				for(int s = 0; s < 32; ++s)
+				{
+					mem.write8(base + 0x96 + static_cast<uint32_t>(r * 32 + s), static_cast<uint8_t>(r * 32 + s));
+					mem.write8(ext + 0x4c + static_cast<uint32_t>(r * 32 + s), next() & 0x7f);
+				}
+			mem.write8(base + 0x93, 0);	// one page
+			mem.write8(base + l.length, 16);
+		}
+
+		// The seeds: the second record's trigs on both new pages, on neither, on the third page or on the fourth.
+		std::vector<std::vector<uint8_t>> seeds{lengthBytes(_m, pattern)};
+		if(mdModel)
+		{
+			for(const uint32_t clear : {0xffffffffu, 0x0000ffffu, 0xffff0000u})
+			{
+				auto bytes = seeds.front();
+				for(uint32_t t = 0; t < 16; ++t)
+					for(uint32_t i = 0; i < 4; ++i)
+						if(clear >> (8 * (3 - i)) & 0xff)
+							bytes[l.patternBytes + t * 4 + i] = 0;
+				seeds.push_back(bytes);
+			}
+		}
+
+		struct Case
+		{
+			size_t seed;
+			std::vector<PanelControl> keys;	// they leave the cursor on the length, where it starts
+			std::vector<int> lengths;
+		};
+		std::vector<Case> cases;
+		using P = PanelControl;
+		if(mdModel)
+		{
+			// One page to four, then the length down 20; one page to three, then down 8; down within the page.
+			std::vector<P> four{P::Right, P::Up, P::Up, P::Up, P::Left};
+			four.insert(four.end(), 20, P::Down);
+			std::vector<P> three{P::Right, P::Up, P::Up, P::Left};
+			three.insert(three.end(), 8, P::Down);
+			for(size_t i = 0; i < seeds.size(); ++i)
+				cases.push_back({i, four, {64, 44}});
+			cases.push_back({1, three, {40}});
+			cases.push_back({0, three, {40}});
+			cases.push_back({0, {P::Down, P::Down, P::Down}, {13}});
+		}
+		else
+		{
+			cases.push_back({0, std::vector<P>(13, P::Down), {51}});
+			cases.push_back({0, {P::Right, P::Down, P::Down, P::Left, P::Up}, {33}});
+		}
+		for(const auto& c : cases)
+		{
+			const auto& seeded = seeds[c.seed];
+			writeLengthBytes(_m, pattern, seeded);
+			scaleSetup(_m, c.keys);
+			const auto panel = lengthBytes(_m, pattern);
+			require(panel != seeded, "the panel's scale setup changed nothing");
+			md::RamPatternView view;
+			bridge.readPattern(mem, pattern, view);
+			require(view.length == c.lengths.back(), "the panel left length " + std::to_string(view.length));
+
+			writeLengthBytes(_m, pattern, seeded);
+			for(const auto length : c.lengths)
+				_m.submit(lengthEdit(pattern, length));
+			_m.render(512);
+			const auto mine = lengthBytes(_m, pattern);
+			require(mine == panel, "length " + std::to_string(c.lengths.back()) + " on seed " + std::to_string(c.seed)
+				+ " through the bridge differs from the panel's, first at " + firstDifference(mine, panel));
+		}
+		restoreLengthBytes(_m, pattern, original);
+		std::cout << "  length: " << cases.size() << " scale setup edits, identical bytes\n";
+	}
+
+	// The machine's SET STATUS message choosing the pattern it plays, as the board sends it.
+	std::vector<uint8_t> selectPattern(Machine& _m, const int _pattern)
+	{
+		const auto body = md::midiProtocol::selectPattern(_m.model(), _pattern);
+		std::vector<uint8_t> message{0xf0};
+		message.insert(message.end(), body.begin(), body.end());
+		message.push_back(0xf7);
+		return message;
+	}
+
+	// The steps the sequencer publishes over _seconds, each once as it is reached.
+	std::vector<int> watchSteps(Machine& _m, const double _seconds)
+	{
+		std::vector<int> steps;
+		for(uint32_t done = 0; done < _seconds * md::g_samplerate; done += 256)
+		{
+			_m.render(256);
+			const auto step = _m.bridge().latestPlay().step;
+			if(steps.empty() || steps.back() != step)
+				steps.push_back(step);
+		}
+		return steps;
+	}
+
+	std::string listSteps(const std::vector<int>& _steps)
+	{
+		std::string out;
+		for(const auto s : _steps)
+			out += (out.empty() ? "" : " ") + std::to_string(s + 1);
+		return out;
+	}
+
+	// A length changed while the pattern plays: shorter, with the sequencer already past the new end; longer; and on
+	// the MD past step 32, into a page the bridge adds.
+	void testLengthWhilePlaying(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		constexpr int pattern = 0;
+		const auto original = lengthBytes(_m, pattern);
+		require(bridge.readPlay(mem).pattern == pattern, "expected pattern 1 to be the machine's");
+		require(bridge.setLength(mem, pattern, 16) != md::RamEditResult::OutOfRange, "length 16");
+		// The MD takes a pattern's length as it starts over, so the change waits for a cycle at 16 first.
+		_m.press(PanelControl::Play);
+		_m.untilStep(1);
+		_m.untilStep(0);
+		_m.untilStep(11);
+		_m.submit(lengthEdit(pattern, 8));
+		const auto shorter = watchSteps(_m, 4.0);
+		_m.submit(lengthEdit(pattern, 24));
+		const auto longer = watchSteps(_m, 5.0);
+		_m.submit(lengthEdit(pattern, 40));
+		const auto paged = watchSteps(_m, 9.0);
+		_m.press(PanelControl::Stop);
+		_m.seconds(0.3);
+		std::cout << "  length while playing: 16 -> 8 at step 12: " << listSteps(shorter) << '\n';
+		std::cout << "  8 -> 24: " << listSteps(longer) << '\n';
+		std::cout << "  24 -> 40: " << listSteps(paged) << '\n';
+
+		// Within a cycle or two the sequencer keeps to each new length.
+		const auto top = [](const std::vector<int>& _v, const size_t _tail)
+		{
+			return *std::max_element(_v.end() - static_cast<std::ptrdiff_t>(std::min(_tail, _v.size())), _v.end());
+		};
+		const auto keeps = [&](const std::vector<int>& _steps, const int _length)
+		{
+			const auto last = top(_steps, static_cast<size_t>(_length) + 1);
+			require(last == _length - 1, "at length " + std::to_string(_length) + " the sequencer's last step was "
+				+ std::to_string(last + 1));
+		};
+		keeps(shorter, 8);
+		keeps(longer, 24);
+		keeps(paged, 40);
+		restoreLengthBytes(_m, pattern, original);
+	}
+
+	// An edit to a pattern the machine is not playing: the playing pattern and its sequence go on as they were, the
+	// edit stays, and the machine plays it once it is chosen, at the playing pattern's end.
+	void testOtherPattern(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		const auto& l = bridge.layout();
+		constexpr int playing = 0, other = 7;
+		const auto originalPlaying = lengthBytes(_m, playing);
+		const auto originalOther = lengthBytes(_m, other);
+
+		// Both emptied, so that nothing but the edit is heard once the other pattern plays; the playing one keeps
+		// its length, which the MD would otherwise take only as the pattern starts over.
+		md::RamPatternView view;
+		bridge.readPattern(mem, playing, view);
+		const int length = view.length;
+		for(int t = 0; t < l.tracks; ++t)
+		{
+			for(int s = 0; s < 64; ++s)
+			{
+				bridge.setTrig(mem, playing, t, s, false);
+				bridge.setTrig(mem, other, t, s, false);
+			}
+		}
+		bridge.setLength(mem, other, 16);
+		const auto emptied = lengthBytes(_m, playing);
+
+		_m.press(PanelControl::Play);
+		_m.untilStep(2);
+		// A trig on step 5 and a hundred locks, on a pattern that is not playing.
+		auto trig = edit(md::RamEdit::Kind::Trig, 0, 4);
+		trig.pattern = other;
+		trig.note = 0x30;
+		_m.submit(trig);
+		for(int i = 0; i < 100; ++i)
+		{
+			auto lock = edit(md::RamEdit::Kind::Lock, 0, 4);
+			lock.pattern = other;
+			lock.param = static_cast<uint8_t>(i % 8);
+			lock.value = static_cast<uint8_t>(i);
+			_m.submit(lock);
+		}
+		const auto steps = watchSteps(_m, 4.0);
+		require(bridge.latestPlay().pattern == playing, "the playing pattern changed");
+		for(size_t i = 1; i < steps.size(); ++i)
+			require(steps[i] == (steps[i - 1] + 1) % length, "the sequence skipped while another pattern was edited: "
+				+ listSteps(steps));
+		require(lengthBytes(_m, playing) == emptied, "an edit to another pattern changed the playing one");
+		bridge.readPattern(mem, other, view);
+		require(view.trigs[0] == 0x10 && view.rowCount == 8 && view.rows[0].values[4] == 96,
+			"the other pattern does not hold the edits");
+
+		// Chosen while playing, it starts at the playing pattern's end and plays the trig.
+		_m.sysex(selectPattern(_m, other));
+		int lastStep = -1;
+		for(uint32_t waited = 0; bridge.latestPlay().pattern != other; waited += 256)
+		{
+			require(waited < 12 * md::g_samplerate, "the chosen pattern did not start");
+			lastStep = bridge.latestPlay().step;
+			_m.render(256);
+		}
+		require(lastStep >= length - 2, "the chosen pattern started at step " + std::to_string(lastStep + 1)
+			+ " of the playing one's " + std::to_string(length) + ", not at its end");
+		_m.startRecording();
+		const auto at1 = _m.untilStep(0);
+		const auto at5 = _m.untilStep(4);
+		_m.seconds(0.2);
+		_m.stopRecording();
+		_m.press(PanelControl::Stop);
+		_m.seconds(0.3);
+		const auto ms = [](const int _ms) { return static_cast<size_t>(_ms * md::g_samplerate / 1000); };
+		const float before = _m.peak(at1, at5 - ms(20) - at1), hit = _m.peak(at5 - ms(15), ms(115));
+		std::cout << "  other pattern: 100 edits while pattern 1 played, " << steps.size() << " steps in order; "
+			<< "chosen at step " << lastStep + 1 << " of " << length << ", its trig " << hit << " (before " << before
+			<< ")\n";
+		require(hit > 0.03f && hit > 3.0f * before, "the edited pattern's trig was not heard");
+		bridge.readPattern(mem, other, view);
+		require(view.trigs[0] == 0x10 && view.rowCount == 8, "the edits did not stay once the pattern played");
+
+		_m.sysex(selectPattern(_m, playing));
+		_m.seconds(0.1);
+		restoreLengthBytes(_m, playing, originalPlaying);
+		restoreLengthBytes(_m, other, originalOther);
+		require(bridge.readPlay(mem).pattern == playing, "pattern 1 not chosen again");
+	}
+
+	// SET STATUS chooses the pattern at once while stopped, whatever the panel shows: the scale setup, record mode.
+	void testSelectPattern(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		const auto select = [&](const int _pattern, const std::string& _when)
+		{
+			_m.sysex(selectPattern(_m, _pattern));
+			_m.seconds(0.05);
+			require(bridge.latestPlay().pattern == _pattern, "SET STATUS did not choose pattern "
+				+ std::to_string(_pattern + 1) + " " + _when);
+		};
+		select(3, "while stopped");
+		_m.hold(PanelControl::Function);
+		_m.press(PanelControl::Scale);
+		_m.release();
+		select(127, "with the scale setup open");
+		_m.press(PanelControl::Exit);
+		_m.press(PanelControl::Record);
+		select(64, "in record mode");
+		_m.press(PanelControl::Record);
+		select(0, "back");
+		std::cout << "  SET STATUS chose patterns 4, 128 and 65 stopped, in the scale setup and in record mode\n";
+	}
+
 	// The working kit: a name, a known machine on every track, and a knob turn on the panel lands on the first
 	// synthesis parameter of the track being edited (track 1 after boot) and nowhere else.
 	void testKit(Machine& _machine)
@@ -458,6 +838,10 @@ namespace
 		machine.boot();
 		require(machine.bridge().isAvailable(), "bridge not available on the supported image");
 		testKit(machine);
+		testSelectPattern(machine);
+		testOtherPattern(machine);
+		testLength(machine);
+		testLengthWhilePlaying(machine);
 		testPanelEquivalence(machine, _script);
 		std::cout << "  panel locks and trig deletion: identical bytes\n";
 		testPlayback(machine, _script);

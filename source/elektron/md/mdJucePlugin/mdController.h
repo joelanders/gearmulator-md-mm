@@ -75,6 +75,9 @@ namespace mdJucePlugin
 		void requestAutomationState();
 		// Mutes or unmutes a track as the machine's own mute does. False until the machine's base channel is known.
 		bool sendTrackMute(int _track, bool _muted);
+		// Makes the machine play a pattern, as its SET STATUS message does: at once while stopped, at the playing
+		// pattern's end while playing.
+		void selectPattern(int _pattern);
 		std::vector<uint8_t> createAutomationSnapshot() const;
 		bool restoreAutomationSnapshot(const std::vector<uint8_t>& _snapshot);
 

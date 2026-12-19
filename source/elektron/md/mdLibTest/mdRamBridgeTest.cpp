@@ -1,5 +1,5 @@
-// Unit test for md::RamBridge's lock-row bookkeeping and its cross-thread queue, on a plain byte array instead of
-// emulated RAM. mdRamBridgeFirmwareTest checks the same rules against the real firmware.
+// Unit test for md::RamBridge's lock-row bookkeeping, pattern lengths and its cross-thread queue, on a plain byte
+// array instead of emulated RAM. mdRamBridgeFirmwareTest checks the same rules against the real firmware.
 #include "mdLib/mdrambridge.h"
 
 #include <atomic>
@@ -130,6 +130,43 @@ namespace
 		require(bridge.setLock(mem, 4, 0, 0, 5, 7) == Result::Ok, "existing row still takes values");
 	}
 
+	// Length: in range 2 to 64, the MD adding pages as its scale setup does, the MM setting its working copies of the
+	// loaded pattern's length.
+	void testLength(const md::MachineModel _model)
+	{
+		FakeMemory mem;
+		md::RamBridge bridge(_model);
+		const auto& l = bridge.layout();
+		initPattern(mem, l, 6, 16);
+		const auto base = l.patternBase + 6 * l.patternStride;
+		require(bridge.setLength(mem, 6, 1) == Result::OutOfRange, "length 1");
+		require(bridge.setLength(mem, 6, l.steps + 1) == Result::OutOfRange, "length past the steps");
+		require(bridge.setLength(mem, 6, 16) == Result::NoChange, "same length");
+		require(bridge.setLock(mem, 6, 0, 0, 0, 33) == Result::Ok && bridge.setTrig(mem, 6, 0, 0, true) == Result::Ok,
+			"trig and lock on step 1");
+		if(_model == md::MachineModel::Machinedrum)
+		{
+			// One page to three: the second stays empty, the third takes the first's steps.
+			require(bridge.setLength(mem, 6, 40) == Result::Ok, "length 40");
+			require(mem.read8(base + 0x93) == 2 && mem.read8(base + l.length) == 40, "three pages, length 40");
+			md::RamPatternView view;
+			bridge.readPattern(mem, 6, view);
+			require(view.length == 40 && view.trigs[0] == (1ull | 1ull << 32), "step 1 copied to step 33 only");
+			require(view.rowCount == 1 && view.rows[0].values[32] == 33 && view.rows[0].values[16] == 0xff,
+				"step 1's lock copied to step 33 only");
+			// Shorter keeps the pages.
+			require(bridge.setLength(mem, 6, 12) == Result::Ok, "length 12");
+			require(mem.read8(base + 0x93) == 2 && mem.read8(base + l.length) == 12, "pages kept");
+			return;
+		}
+		// The MM plays the loaded pattern's length from copies of it.
+		mem.write8(l.livePattern, 6);
+		require(bridge.setLength(mem, 6, 40) == Result::Ok, "length 40");
+		require(mem.read8(base + l.length) == 40 && mem.read8(0x2bda39) == 40 && mem.read8(0x2bda41) == 40
+			&& mem.read8(0x2bda49) == 40, "length 40 in the record and the copies");
+		require(bridge.setLength(mem, 7, 20) == Result::Ok && mem.read8(0x2bda39) == 40, "another pattern's length");
+	}
+
 	void testQueue(const md::MachineModel _model)
 	{
 		FakeMemory queued, direct;
@@ -221,6 +258,7 @@ int main()
 		for(const auto model : {md::MachineModel::Machinedrum, md::MachineModel::Monomachine})
 		{
 			testLockRows(model);
+			testLength(model);
 			testQueue(model);
 		}
 		std::cout << "mdRamBridgeTest: PASS\n";
