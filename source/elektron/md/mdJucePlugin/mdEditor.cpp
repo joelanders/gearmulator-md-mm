@@ -357,6 +357,8 @@ namespace mdJucePlugin
 		if(!lcdArea)
 			return;
 
+		// Before the canvas exists, so paintLcd (render thread) only ever sees the final values.
+		readLcdColours(*lcdArea);
 		m_lcdCanvas = juceRmlUi::ElemCanvas::create(lcdArea);
 		m_lcdCanvas->setClearEveryFrame(true);
 		m_lcdCanvas->SetProperty(Rml::PropertyId::Drag, Rml::Style::Drag::Drag);
@@ -2833,11 +2835,27 @@ namespace mdJucePlugin
 		return true;
 	}
 
+	void Editor::readLcdColours(Rml::Element& _area)
+	{
+		// A skin may colour the display on its LCD element (#lcdArea): image-color is the backlight
+		// (unlit pixels), color the lit pixels. Only properties the skin sets count, never inherited text colour.
+		// Read once: switching skins creates a new editor.
+		const auto read = [&_area](const char* _name) -> uint32_t
+		{
+			const auto* prop = _area.GetLocalProperty(_name);
+			if(!prop)
+				return 0;
+			const auto c = prop->Get<Rml::Colourb>(_area.GetCoreInstance());
+			return juce::Colour(c.red, c.green, c.blue, c.alpha).getARGB() | 0xff000000;
+		};
+		m_skinLcdOff = read("image-color");
+		m_skinLcdOn = read("color");
+	}
 	void Editor::paintLcd(const juce::Image& _target, juce::Graphics& _g) const
 	{
 		const auto isMonomachine = getModel() == md::MachineModel::Monomachine;
-		const auto lcdOff = isMonomachine ? g_mmLcdOff : g_mdLcdOff;
-		const auto lcdOn = isMonomachine ? g_mmLcdOn : g_mdLcdOn;
+		const auto lcdOff = m_skinLcdOff ? m_skinLcdOff : isMonomachine ? g_mmLcdOff : g_mdLcdOff;
+		const auto lcdOn = m_skinLcdOn ? m_skinLcdOn : isMonomachine ? g_mmLcdOn : g_mdLcdOn;
 
 		// The skin's display surround need not have the framebuffer's 2:1 aspect.
 		// Keep spare space the LCD background colour instead of stretching pixels.
