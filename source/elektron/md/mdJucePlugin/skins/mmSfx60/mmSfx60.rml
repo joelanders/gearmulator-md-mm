@@ -13,7 +13,7 @@
 
 		<!-- Existing panel geometry, with branding positions intentionally left blank. -->
 
-		<div class="jucePos elektronAluminumPanel mmChassis" style="left: 0dp; top: 0dp; width: 1100dp; height: 570dp;"/>
+		<div class="jucePos elektronAluminumPanel elektronChassis mmChassis" style="left: 0dp; top: 0dp; width: 1100dp; height: 570dp;"/>
 
 		<!-- Rear connector rail. -->
 
@@ -296,7 +296,7 @@
 		<div class="jucePos elektronPlayIcon mmTransportIcon mmPlayIcon" style="left: 840dp; top: 345dp; width: 14dp; height: 14dp;"/>
 		<div class="jucePos mmTransportIcon mmStopIcon" style="left: 902dp; top: 348dp; width: 8dp; height: 8dp;"/>
 		<div class="jucePos elektronCaptionedKey" style="left: 759dp; top: 377dp;">
-			<button id="btRec" class="juceButton elektronButton elektronKey mmTransport mmRecordButton" isToggle="0"/>
+			<button id="btRec" class="juceButton elektronButton elektronKey elektronKey--record mmTransport mmRecordButton" isToggle="0"/>
 			<div id="altCopy" class="juceLabel elektronButtonCaption elektronSecondary mmAffordance" title="FUNCTION + RECORD: Copy">COPY</div>
 		</div>
 		<div class="jucePos elektronCaptionedKey" style="left: 819dp; top: 377dp;">

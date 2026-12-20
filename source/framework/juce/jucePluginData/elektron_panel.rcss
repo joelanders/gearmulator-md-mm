@@ -5,70 +5,88 @@
    collection of independent coordinates. RmlUi has no CSS custom properties,
    therefore these semantic classes are the design tokens. */
 
-/* One physical cap and one dotted MASTER VOLUME atlas serve both products. */
-@spritesheet elektronKnobBlankSheet
+/* One physical cap and one dotted MASTER VOLUME cap serve both products,
+   baked by elektronKnobCapAtlas.py: the 48 dotted frames, then the plain
+   cap. */
+@spritesheet elektronKnobCapSheet
 {
-	elektronKnobBlank_000: 0px 0px 96px 96px;
-	elektronKnobBlank_001: 0px 0px 96px 96px;
-	src: elektronKnobBlankAtlas.png;
+	elektronKnobBlank_000: 828px 828px 138px 138px;
+	elektronKnobBlank_001: 828px 828px 138px 138px;
+	elektronKnob_000: 0px 0px 138px 138px;
+	elektronKnob_001: 138px 0px 138px 138px;
+	elektronKnob_002: 276px 0px 138px 138px;
+	elektronKnob_003: 414px 0px 138px 138px;
+	elektronKnob_004: 552px 0px 138px 138px;
+	elektronKnob_005: 690px 0px 138px 138px;
+	elektronKnob_006: 828px 0px 138px 138px;
+	elektronKnob_007: 0px 138px 138px 138px;
+	elektronKnob_008: 138px 138px 138px 138px;
+	elektronKnob_009: 276px 138px 138px 138px;
+	elektronKnob_010: 414px 138px 138px 138px;
+	elektronKnob_011: 552px 138px 138px 138px;
+	elektronKnob_012: 690px 138px 138px 138px;
+	elektronKnob_013: 828px 138px 138px 138px;
+	elektronKnob_014: 0px 276px 138px 138px;
+	elektronKnob_015: 138px 276px 138px 138px;
+	elektronKnob_016: 276px 276px 138px 138px;
+	elektronKnob_017: 414px 276px 138px 138px;
+	elektronKnob_018: 552px 276px 138px 138px;
+	elektronKnob_019: 690px 276px 138px 138px;
+	elektronKnob_020: 828px 276px 138px 138px;
+	elektronKnob_021: 0px 414px 138px 138px;
+	elektronKnob_022: 138px 414px 138px 138px;
+	elektronKnob_023: 276px 414px 138px 138px;
+	elektronKnob_024: 414px 414px 138px 138px;
+	elektronKnob_025: 552px 414px 138px 138px;
+	elektronKnob_026: 690px 414px 138px 138px;
+	elektronKnob_027: 828px 414px 138px 138px;
+	elektronKnob_028: 0px 552px 138px 138px;
+	elektronKnob_029: 138px 552px 138px 138px;
+	elektronKnob_030: 276px 552px 138px 138px;
+	elektronKnob_031: 414px 552px 138px 138px;
+	elektronKnob_032: 552px 552px 138px 138px;
+	elektronKnob_033: 690px 552px 138px 138px;
+	elektronKnob_034: 828px 552px 138px 138px;
+	elektronKnob_035: 0px 690px 138px 138px;
+	elektronKnob_036: 138px 690px 138px 138px;
+	elektronKnob_037: 276px 690px 138px 138px;
+	elektronKnob_038: 414px 690px 138px 138px;
+	elektronKnob_039: 552px 690px 138px 138px;
+	elektronKnob_040: 690px 690px 138px 138px;
+	elektronKnob_041: 828px 690px 138px 138px;
+	elektronKnob_042: 0px 828px 138px 138px;
+	elektronKnob_043: 138px 828px 138px 138px;
+	elektronKnob_044: 276px 828px 138px 138px;
+	elektronKnob_045: 414px 828px 138px 138px;
+	elektronKnob_046: 552px 828px 138px 138px;
+	elektronKnob_047: 690px 828px 138px 138px;
+	src: elektronKnobCapAtlas.png;
 }
 
-@spritesheet elektronKnobSheet
-{
-	elektronKnob_000: 0px 0px 96px 96px;
-	elektronKnob_001: 96px 0px 96px 96px;
-	elektronKnob_002: 192px 0px 96px 96px;
-	elektronKnob_003: 288px 0px 96px 96px;
-	elektronKnob_004: 384px 0px 96px 96px;
-	elektronKnob_005: 480px 0px 96px 96px;
-	elektronKnob_006: 576px 0px 96px 96px;
-	elektronKnob_007: 672px 0px 96px 96px;
-	elektronKnob_008: 0px 96px 96px 96px;
-	elektronKnob_009: 96px 96px 96px 96px;
-	elektronKnob_010: 192px 96px 96px 96px;
-	elektronKnob_011: 288px 96px 96px 96px;
-	elektronKnob_012: 384px 96px 96px 96px;
-	elektronKnob_013: 480px 96px 96px 96px;
-	elektronKnob_014: 576px 96px 96px 96px;
-	elektronKnob_015: 672px 96px 96px 96px;
-	elektronKnob_016: 0px 192px 96px 96px;
-	elektronKnob_017: 96px 192px 96px 96px;
-	elektronKnob_018: 192px 192px 96px 96px;
-	elektronKnob_019: 288px 192px 96px 96px;
-	elektronKnob_020: 384px 192px 96px 96px;
-	elektronKnob_021: 480px 192px 96px 96px;
-	elektronKnob_022: 576px 192px 96px 96px;
-	elektronKnob_023: 672px 192px 96px 96px;
-	elektronKnob_024: 0px 288px 96px 96px;
-	elektronKnob_025: 96px 288px 96px 96px;
-	elektronKnob_026: 192px 288px 96px 96px;
-	elektronKnob_027: 288px 288px 96px 96px;
-	elektronKnob_028: 384px 288px 96px 96px;
-	elektronKnob_029: 480px 288px 96px 96px;
-	elektronKnob_030: 576px 288px 96px 96px;
-	elektronKnob_031: 672px 288px 96px 96px;
-	elektronKnob_032: 0px 384px 96px 96px;
-	elektronKnob_033: 96px 384px 96px 96px;
-	elektronKnob_034: 192px 384px 96px 96px;
-	elektronKnob_035: 288px 384px 96px 96px;
-	elektronKnob_036: 384px 384px 96px 96px;
-	elektronKnob_037: 480px 384px 96px 96px;
-	elektronKnob_038: 576px 384px 96px 96px;
-	elektronKnob_039: 672px 384px 96px 96px;
-	elektronKnob_040: 0px 480px 96px 96px;
-	elektronKnob_041: 96px 480px 96px 96px;
-	elektronKnob_042: 192px 480px 96px 96px;
-	elektronKnob_043: 288px 480px 96px 96px;
-	elektronKnob_044: 384px 480px 96px 96px;
-	elektronKnob_045: 480px 480px 96px 96px;
-	elektronKnob_046: 576px 480px 96px 96px;
-	elektronKnob_047: 672px 480px 96px 96px;
-	src: elektronMasterKnobAtlas.png;
-}
-
+/* One faceplate paint, ink and pointer tint for both machines. */
 .elektronPanel
 {
+	background-color: #d2d3ce;
+	color: #2e2f2b;
 	font-family: Roboto;
+}
+
+.elektronChassis
+{
+	background-color: #d2d3ce;
+	border: 2dp #6e6f69;
+}
+
+.panelAffordance, .mdAffordance, .mmAffordance
+{
+	cursor: pointer;
+	pointer-events: auto;
+}
+
+.panelAffordance:hover, .panelAffordance.active, .panelAffordance.keyboardHeld,
+.mdAffordance:hover, .mdAffordance.active, .mmAffordance:hover, .mmAffordance.active
+{
+	background-color: #d75c3e22;
 }
 
 .elektronKnob, .mdKnob, .mmKnob
@@ -163,13 +181,21 @@
 	text-align: center;
 }
 
-/* Family-wide control chrome. Model-specific variant classes may override a
-   genuine hardware difference; this role owns the common surface and states. */
+/* Family-wide control chrome. Both machines' keys and trigs come from one
+   moulding, so their plastics, corner and states live here and only here;
+   the skins add no key colours of their own. This is the flat key: the
+   materials layer (elektron_materials.rcss) covers it with caps baked from
+   these same face colours by elektronKeyCapAtlas.py, so a colour changed
+   here is changed there too. The corner is that of the hole the baked caps
+   stand in.
+
+   Each variant below is stated with one more class than the rule it
+   replaces, so the result never depends on rule or stylesheet order. */
 .elektronButton
 {
-	background-color: #30332f;
+	background-color: #2d302c;
 	border: 1dp #111310;
-	border-radius: 1dp;
+	border-radius: 6.2dp;
 	color: #e7e6df;
 	font-size: 9dp;
 	overflow: hidden;
@@ -187,9 +213,8 @@
 	width: 52dp;
 }
 
-/* Icon artwork is a separate layer so the shared cap material remains intact.
-   This also lets the live material editor rotate the bevel without replacing
-   navigation glyphs with its inline decorator. */
+/* Icon artwork is a separate layer so the shared cap material remains intact:
+   the cap's own decorator carries its light. */
 .elektronButtonGlyph
 {
 	height: 100%;
@@ -207,23 +232,54 @@
 	width: 14dp;
 }
 
+/* Pale keys (FUNCTION, ENTER/EXIT, STOP, the MM's track and data keys) and the
+   red RECORD key. */
+.elektronButton.elektronKey--light
+{
+	background-color: #dfded6;
+	border-color: #686963;
+	color: #292a25;
+}
+
+.elektronButton.elektronKey--record
+{
+	background-color: #cb4e3a;
+	border-color: #782d23;
+}
+
+/* Hover lifts the face a shade; it is a pointer cue, not part of the cap. */
 .elektronButton:hover
 {
-	background-color: #4b4e48;
+	background-color: #3a3d38;
 }
 
+.elektronButton.elektronKey--light:hover
+{
+	background-color: #e9e8e1;
+}
+
+.elektronButton.elektronKey--record:hover
+{
+	background-color: #d45a45;
+}
+
+/* A held key, by the mouse or a bound computer key, is a shade darker; the
+   materials layer also sinks its cap. */
 .elektronPanel .elektronButton:active, .elektronPanel .elektronButton:checked, .elektronPanel .elektronButton.keyboardHeld
 {
-	background-color: #d05f3d;
-	color: #21170f;
+	background-color: #1e201d;
 }
 
-/* RECORD is red even when idle. A pale face and dark border distinguish
-   the key press from the red plastic and from the firmware recording LED. */
-#btRec:active, #btRec:checked, #btRec.keyboardHeld
+.elektronPanel .elektronButton.elektronKey--light:active, .elektronPanel .elektronButton.elektronKey--light:checked,
+.elektronPanel .elektronButton.elektronKey--light.keyboardHeld
 {
-	background-color: #ffe0cc;
-	border-color: #743629;
+	background-color: #cfcec6;
+}
+
+.elektronPanel .elektronButton.elektronKey--record:active, .elektronPanel .elektronButton.elektronKey--record:checked,
+.elektronPanel .elektronButton.elektronKey--record.keyboardHeld
+{
+	background-color: #b5432f;
 }
 
 .elektronSecondary
@@ -492,6 +548,13 @@
 	width: 10dp;
 }
 
+/* Every red LED on both machines lights the same red. A lens that is not red
+   when dark keeps its own unlit colour in its skin. */
+.elektronPanel .elektronLed.lit, .elektronPanel .elektronLed.red
+{
+	image-color: #ec5c3e;
+}
+
 /* Repeated encoder matrices use two local flex rows. The panel only positions
    this outer island; every encoder and caption derives from the row rhythm. */
 .elektronEncoderGrid
@@ -573,12 +636,27 @@
 	top: 0dp;
 }
 
+/* Trig caps are the same dark plastic, corner and travel as the function
+   keys. */
 .elektronStepKey
 {
+	background-color: #2d302c;
+	border: 1dp #111310;
+	border-radius: 6.2dp;
 	height: 52dp;
 	left: 4dp;
 	top: 20dp;
 	width: 52dp;
+}
+
+.elektronStepKey:hover
+{
+	background-color: #3a3d38;
+}
+
+.elektronPanel .elektronStepKey:active, .elektronPanel .elektronStepKey:checked, .elektronPanel .elektronStepKey.keyboardHeld
+{
+	background-color: #1e201d;
 }
 
 .elektronStepLegend

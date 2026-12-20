@@ -2,54 +2,150 @@
 
    This file intentionally contains only optical surface treatment. Removing
    its RML link restores the flat design without changing layout or runtime IDs.
-   The preview material editor applies the same properties inline for live
-   parameter tuning. */
 
-@spritesheet elektronButtonBevelSheet
+   The faceplate is brushed aluminium (elektronSurfaceTextures.py): fine
+   streaks repeated over its paint, and the light on it stretched over the
+   whole plate, the broad sheen brushed metal shows across its brushing where
+   the lamp's reflection lines up, dimming away from the lamp. Both are light
+   and dark about the paint's own colour, so the plate keeps
+   elektron_panel.rcss's. The textures are image files, not sprites, because
+   RmlUi repeats only those. The plate's edge is chamfered: lit along the top
+   and left, in shade along the bottom and right.
+
+   The key caps are baked. elektronKeyCapAtlas.py renders each plastic (dark,
+   pale, record) at rest, under the pointer and held, as a lit height map: a
+   drafted cap of satin plastic rising through a hole in the panel, lit as
+   kit::PanelBaker lights the Reflecticon panels but from the top left, 35
+   degrees off vertical, where the knobs' shadows put the light, and from
+   close by. A finer grain, the moulding's, lies over every cap. Its face colours are
+   elektron_panel.rcss's. The hole is the element, so the keys' border-radius
+   there follows the bake's. The tiles are nine-patches, opaque over the hole,
+   that draw the same in the GPU and software renderers; the flat key under
+   them turns transparent, so that none of it fringes their edges. The shadow
+   a resting cap throws beyond its hole falls outside the element, where a
+   decorator cannot paint: there it is box-shadow, which only the GPU
+   renderers draw. It has two layers. The first is fitted to the bake's
+   (elektronKeyCapAtlas.py --shadow), offset along the light and shrunk so
+   that it shows only below and right of the key. The second is a broad,
+   soft shadow, cribbed from the rendered keys of the jeTrancy skin: its
+   tail runs about 40% of the key's height out, lighter here because the
+   panel is pale. A held cap stands 1.0 mm above the panel, not 2.2 mm, so
+   its soft shadow is 45% the size, and moves down with the cap.
+
+   The selectors climb as elektron_panel.rcss's do: each variant and state
+   carries one more class or pseudo-class than the rule it replaces. */
+
+@spritesheet elektronKeyCapSheet
 {
-	elektronButtonBevelBottomLeft: 0px 48px 16px 16px;
-	elektronButtonBevelBottomLeftInner: 2px 50px 12px 12px;
-	elektronButtonBevelBottomRight: 0px 32px 16px 16px;
-	elektronButtonBevelBottomRightInner: 2px 34px 12px 12px;
-	elektronButtonBevelTopLeft: 0px 0px 16px 16px;
-	elektronButtonBevelTopLeftInner: 2px 2px 12px 12px;
-	elektronButtonBevelTopRight: 0px 16px 16px 16px;
-	elektronButtonBevelTopRightInner: 2px 18px 12px 12px;
-	elektronLightButtonBevelBottomLeft: 0px 112px 16px 16px;
-	elektronLightButtonBevelBottomLeftInner: 2px 114px 12px 12px;
-	elektronLightButtonBevelBottomRight: 0px 96px 16px 16px;
-	elektronLightButtonBevelBottomRightInner: 2px 98px 12px 12px;
-	elektronLightButtonBevelTopLeft: 0px 64px 16px 16px;
-	elektronLightButtonBevelTopLeftInner: 2px 66px 12px 12px;
-	elektronLightButtonBevelTopRight: 0px 80px 16px 16px;
-	elektronLightButtonBevelTopRightInner: 2px 82px 12px 12px;
-	resolution: 2x;
-	src: elektronButtonBevelAtlas.png;
+	elektronCapDark: 0px 0px 120px 120px;
+	elektronCapDarkInner: 36px 36px 48px 48px;
+	elektronCapDarkHover: 124px 0px 120px 120px;
+	elektronCapDarkHoverInner: 160px 36px 48px 48px;
+	elektronCapDarkHeld: 248px 0px 120px 120px;
+	elektronCapDarkHeldInner: 284px 36px 48px 48px;
+	elektronCapLight: 372px 0px 120px 120px;
+	elektronCapLightInner: 408px 36px 48px 48px;
+	elektronCapLightHover: 496px 0px 120px 120px;
+	elektronCapLightHoverInner: 532px 36px 48px 48px;
+	elektronCapLightHeld: 620px 0px 120px 120px;
+	elektronCapLightHeldInner: 656px 36px 48px 48px;
+	elektronCapRecord: 744px 0px 120px 120px;
+	elektronCapRecordInner: 780px 36px 48px 48px;
+	elektronCapRecordHover: 868px 0px 120px 120px;
+	elektronCapRecordHoverInner: 904px 36px 48px 48px;
+	elektronCapRecordHeld: 992px 0px 120px 120px;
+	elektronCapRecordHeldInner: 1028px 36px 48px 48px;
+	resolution: 3x;
+	src: elektronKeyCapAtlas.png;
 }
 
 .elektronAluminumPanel
 {
-	/* Geometry fallback for deterministic software captures. The material
-	   editor replaces it with layered shader gradients on the GPU. */
-	decorator: horizontal-gradient(#ffffff16 #00000010);
+	border-color: #eeefea #696a65 #5c5d58 #e2e3de;
+	decorator: image(elektronAluminium.png repeat), image(elektronAluminiumSheen.png fill);
 }
 
-button
+/* Dark plastic: function keys and trigs. */
+.elektronButton, .elektronStepKey
 {
-	/* Gearmulator's hardware skins use transparent button sprites for reliable
-	   face-preserving depth. Nine-patching keeps this one rim reusable for both
-	   physical key sizes. */
-	decorator: ninepatch(elektronButtonBevelTopLeft, elektronButtonBevelTopLeftInner, 1.0) padding-box;
-	image-color: #ffffff8c;
+	background-color: transparent;
+	border-color: transparent;
+	box-shadow: #000000bf 2.3dp 3.6dp 1dp -2.6dp, #00000073 4dp 5.7dp 10dp 0dp;
+	decorator: image(elektronPlasticGrain.png repeat) border-box, ninepatch(elektronCapDark, elektronCapDarkInner, 1.0) border-box;
 }
 
-/* A pale cap needs more highlight contrast than dark or red plastic. Its
-   existing hard border remains the shadow edge; do not add another shade. */
-.elektronKey--light
+.elektronButton:hover, .elektronStepKey:hover
 {
-	border-color: #686963;
-	decorator: ninepatch(elektronLightButtonBevelTopLeft, elektronLightButtonBevelTopLeftInner, 1.0) padding-box;
-	image-color: #fffffff2;
+	background-color: transparent;
+	decorator: image(elektronPlasticGrain.png repeat) border-box, ninepatch(elektronCapDarkHover, elektronCapDarkHoverInner, 1.0) border-box;
+}
+
+/* Pale plastic. */
+.elektronButton.elektronKey--light
+{
+	background-color: transparent;
+	border-color: transparent;
+	decorator: image(elektronPlasticGrain.png repeat) border-box, ninepatch(elektronCapLight, elektronCapLightInner, 1.0) border-box;
+}
+
+.elektronButton.elektronKey--light:hover
+{
+	background-color: transparent;
+	decorator: image(elektronPlasticGrain.png repeat) border-box, ninepatch(elektronCapLightHover, elektronCapLightHoverInner, 1.0) border-box;
+}
+
+/* RECORD's red plastic. */
+.elektronButton.elektronKey--record
+{
+	background-color: transparent;
+	border-color: transparent;
+	decorator: image(elektronPlasticGrain.png repeat) border-box, ninepatch(elektronCapRecord, elektronCapRecordInner, 1.0) border-box;
+}
+
+.elektronButton.elektronKey--record:hover
+{
+	background-color: transparent;
+	decorator: image(elektronPlasticGrain.png repeat) border-box, ninepatch(elektronCapRecordHover, elektronCapRecordHoverInner, 1.0) border-box;
+}
+
+/* Held down, the cap sinks and moves a little down the panel, so its hard
+   shadow falls inside the hole and its soft one shrinks, and its glyph rides
+   down with it. */
+.elektronPanel .elektronButton:active, .elektronPanel .elektronButton:checked, .elektronPanel .elektronButton.keyboardHeld,
+.elektronPanel .elektronStepKey:active, .elektronPanel .elektronStepKey:checked, .elektronPanel .elektronStepKey.keyboardHeld
+{
+	background-color: transparent;
+	box-shadow: #00000073 1.8dp 3.3dp 4.5dp 0dp;
+	decorator: image(elektronPlasticGrain.png repeat) border-box, ninepatch(elektronCapDarkHeld, elektronCapDarkHeldInner, 1.0) border-box;
+}
+
+.elektronPanel .elektronButton.elektronKey--light:active, .elektronPanel .elektronButton.elektronKey--light:checked,
+.elektronPanel .elektronButton.elektronKey--light.keyboardHeld
+{
+	background-color: transparent;
+	decorator: image(elektronPlasticGrain.png repeat) border-box, ninepatch(elektronCapLightHeld, elektronCapLightHeldInner, 1.0) border-box;
+}
+
+.elektronPanel .elektronButton.elektronKey--record:active, .elektronPanel .elektronButton.elektronKey--record:checked,
+.elektronPanel .elektronButton.elektronKey--record.keyboardHeld
+{
+	background-color: transparent;
+	decorator: image(elektronPlasticGrain.png repeat) border-box, ninepatch(elektronCapRecordHeld, elektronCapRecordHeldInner, 1.0) border-box;
+}
+
+.elektronPanel .elektronButton:active .elektronButtonGlyph, .elektronPanel .elektronButton:checked .elektronButtonGlyph,
+.elektronPanel .elektronButton.keyboardHeld .elektronButtonGlyph
+{
+	top: 0.7dp;
+}
+
+/* The encoder caps are baked too (elektronKnobCapAtlas.py). A cap stands
+   7 mm tall, three times a key, so its shadow runs that much further from
+   its foot and softens as it goes: dark at the foot, then two ever wider,
+   fainter discs along the light. */
+.elektronKnob
+{
+	box-shadow: #0000005c 0.6dp 1dp 2dp 0dp, #00000040 5.5dp 7.8dp 9dp 0dp, #00000026 11dp 15.6dp 16dp 0dp;
 }
 
 knob
