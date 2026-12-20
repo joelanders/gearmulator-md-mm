@@ -107,6 +107,9 @@ namespace mdJucePlugin
 		if(!editor)
 			return;
 
+		_menu.addEntry("Pattern view (preview)", editor->isSequencerViewAvailable(), editor->isSequencerViewOpen(),
+			[editor] { editor->setSequencerViewOpen(!editor->isSequencerViewOpen()); });
+
 		const bool active = editor->isUserSysexTransferActive();
 		if(editor->canResumeUserSysexTransfer())
 			_menu.addEntry("Resume SysEx Transfer - machine is ready", true, false,

@@ -379,3 +379,20 @@ if(BUILD_TESTING)
 	set_tests_properties(mdTurboMidiUnitTest mdSdsTransferTest PROPERTIES FIXTURES_SETUP MdSysexTransport)
 	set_property(TEST mdLibTests mdAudioQueueTest APPEND PROPERTY FIXTURES_REQUIRED MdSysexTransport)
 endif()
+
+# md::RamBridge: lock-row bookkeeping and the cross-thread queue on a plain byte array.
+add_executable(mdRamBridgeTest mdRamBridgeTest.cpp)
+target_link_libraries(mdRamBridgeTest PRIVATE mdLib Threads::Threads)
+add_test(NAME mdRamBridgeTest COMMAND mdRamBridgeTest)
+set_tests_properties(mdRamBridgeTest PROPERTIES LABELS "UnitTest;RAM")
+set_property(TARGET mdRamBridgeTest PROPERTY FOLDER "Elektron/test")
+add_dependencies(mdLibTest mdRamBridgeTest)
+
+# md::RamBridge against MD 1.63 and MM 1.32b: panel-equivalent edits, playback, threaded edits.
+# Requires locally supplied ROMs; skips without them.
+add_executable(mdRamBridgeFirmwareTest mdRamBridgeFirmwareTest.cpp)
+target_link_libraries(mdRamBridgeFirmwareTest PRIVATE mdLib Threads::Threads)
+add_test(NAME mdRamBridgeFirmwareTest COMMAND mdRamBridgeFirmwareTest)
+set_tests_properties(mdRamBridgeFirmwareTest PROPERTIES
+	LABELS "Integration;FirmwareTest;RAM" SKIP_RETURN_CODE 77 TIMEOUT 600)
+set_property(TARGET mdRamBridgeFirmwareTest PROPERTY FOLDER "Elektron/test")

@@ -3,6 +3,7 @@
 #include "mdPluginProcessor.h"
 #include "mdLib/mdautomation.h"
 #include "mdLib/mddevice.h"
+#include "mdLib/mdmidiprotocol.h"
 #include "mdLib/mdsysexautomation.h"
 
 #include <algorithm>
@@ -493,6 +494,59 @@ namespace mdJucePlugin
 		const auto found = m_automationSlotIndices.find(_address);
 		return found == m_automationSlotIndices.end()
 			? nullptr : &m_automationSlots[found->second];
+	}
+
+	bool Controller::sendTrackMute(const int _track, const bool _muted)
+	{
+		// The MD takes CC 12 to 15 on the channel of each four tracks, the MM CC 3 on each track's own channel.
+		const auto base = getAutomationBaseChannel();
+		const auto md = m_model == md::MachineModel::Machinedrum;
+		if(base > 15 || _track < 0 || _track >= (md ? 16 : 6))
+			return false;
+		const auto channel = base + (md ? _track / 4 : _track);
+		if(channel > 15)
+			return false;
+		sendMidiEvent(static_cast<uint8_t>(0xb0 | channel), static_cast<uint8_t>(md ? 12 + _track % 4 : 3),
+			_muted ? 127 : 0);
+		return true;
+	}
+
+	void Controller::setTempo(const int _bpmTimes24)
+	{
+		const auto body = md::midiProtocol::setTempo(m_model, _bpmTimes24);
+		synthLib::SMidiEvent event(synthLib::MidiEventSource::Editor);
+		event.sysex.push_back(0xf0);
+		event.sysex.insert(event.sysex.end(), body.begin(), body.end());
+		event.sysex.push_back(0xf7);
+		sendMidiEvent(event);
+	}
+
+	void Controller::assignMachine(const int _track, const int _machine)
+	{
+		if(_track < 0 || _track > 15 || _machine < 0 || _machine > 255)
+			return;
+		const auto body = md::midiProtocol::assignMachine(m_model, _track, _machine, false);
+		synthLib::SMidiEvent event(synthLib::MidiEventSource::Editor);
+		event.sysex.push_back(0xf0);
+		event.sysex.insert(event.sysex.end(), body.begin(), body.end());
+		event.sysex.push_back(0xf7);
+		sendMidiEvent(event);
+		// The panel's own copy of the kit follows.
+		requestKitState();
+	}
+
+	void Controller::selectPattern(const int _pattern)
+	{
+		if(_pattern < 0 || _pattern > 127)
+			return;
+		const auto body = md::midiProtocol::selectPattern(m_model, _pattern);
+		synthLib::SMidiEvent event(synthLib::MidiEventSource::Editor);
+		event.sysex.push_back(0xf0);
+		event.sysex.insert(event.sysex.end(), body.begin(), body.end());
+		event.sysex.push_back(0xf7);
+		sendMidiEvent(event);
+		// The pattern brings its kit, as a SET STATUS from outside does.
+		requestKitState();
 	}
 
 	int Controller::getLastFirmwareKitValue(

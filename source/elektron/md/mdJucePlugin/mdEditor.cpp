@@ -316,6 +316,7 @@ namespace mdJucePlugin
 		createPanelAffordances();
 		applyPixelPerfectPanel();
 		createPanelMidi();
+		createSequencerView();
 
 		// A transfer belongs to the emulated machine, not the lifetime of one
 		// editor window. Reattach progress monitoring after a reopen, or reclaim a
@@ -347,6 +348,110 @@ namespace mdJucePlugin
 					return device && device->retireUserSysexImport(progress->ticket, retiredPayload);
 				});
 		}
+	}
+
+	std::shared_ptr<md::RamBridge> Editor::getRamBridge() const
+	{
+		return getProcessor().getPlugin().withDeviceLocked(
+			[](synthLib::Device* const _device)
+			{
+				auto* const device = dynamic_cast<md::Device*>(_device);
+				return device ? device->getRamBridge() : std::shared_ptr<md::RamBridge>{};
+			});
+	}
+
+	void Editor::createSequencerView()
+	{
+		auto* const rml = getRmlComponent();
+		auto* const document = rml ? rml->getDocument() : nullptr;
+		if(!document)
+			return;
+		m_sequencerView = std::make_unique<SequencerView>(getModel(), *document,
+			[this](const md::PanelControl _control, const bool _down)
+			{
+				if(const auto packet = md::panelPacket(getModel(), _control))
+					(void)sendPanelEvent(packet->row, _down ? packet->mask : uint8_t{0});
+			},
+			[this]
+			{
+				setSequencerViewOpen(false);
+			},
+			[this]
+			{
+				setSequencerViewOpen(true);
+			},
+			[this](const int _track, const int _param, const int _value)
+			{
+				// Through the plugin's parameter, as a knob turned on the panel: the firmware takes it as such, and the
+				// host's automation follows.
+				const auto& descriptions = m_controller.getParameterDescriptions().getDescriptions();
+				for(uint32_t i = 0; i < descriptions.size(); ++i)
+				{
+					const auto& d = descriptions[i];
+					if(d.page != _param / 8 || d.index != _param % 8)
+						continue;
+					if(auto* p = m_controller.getParameter(i, static_cast<uint8_t>(_track)))
+						p->setUnnormalizedValueNotifyingHost(_value, pluginLib::Parameter::Origin::Ui);
+					return;
+				}
+			},
+			[this](const int _track, const bool _muted)
+			{
+				return m_controller.sendTrackMute(_track, _muted);
+			});
+		m_sequencerView->setSelectPattern([this](const int _pattern)
+		{
+			m_controller.selectPattern(_pattern);
+		});
+		m_sequencerView->setSetTempo([this](const int _bpmTimes24)
+		{
+			m_controller.setTempo(_bpmTimes24);
+		});
+		m_sequencerView->setAssignMachine([this](const int _track, const int _machine)
+		{
+			m_controller.assignMachine(_track, _machine);
+		});
+		// A board opened again in the same session shows what it showed.
+		auto& processor = dynamic_cast<AudioPluginAudioProcessor&>(getProcessor());
+		m_boardTracksLoads = processor.boardTracksLoads();
+		m_sequencerView->loadTracks(processor.getBoardTracks());
+		m_boardTracksRevision = m_sequencerView->tracksRevision();
+	}
+
+	void Editor::serviceBoardTracks()
+	{
+		if(!m_sequencerView)
+			return;
+		auto& processor = dynamic_cast<AudioPluginAudioProcessor&>(getProcessor());
+		if(const auto loads = processor.boardTracksLoads(); loads != m_boardTracksLoads)
+		{
+			m_boardTracksLoads = loads;
+			m_sequencerView->loadTracks(processor.getBoardTracks());
+			m_boardTracksRevision = m_sequencerView->tracksRevision();
+		}
+		else if(m_sequencerView->tracksRevision() != m_boardTracksRevision)
+		{
+			m_boardTracksRevision = m_sequencerView->tracksRevision();
+			processor.setBoardTracks(m_sequencerView->saveTracks());
+		}
+	}
+
+	bool Editor::isSequencerViewAvailable() const
+	{
+		const auto bridge = getRamBridge();
+		return m_sequencerView && bridge && bridge->isAvailable();
+	}
+
+	bool Editor::isSequencerViewOpen() const
+	{
+		return m_sequencerView && m_sequencerView->isOpen();
+	}
+
+	void Editor::setSequencerViewOpen(const bool _open)
+	{
+		getProcessor().getConfig().setValue("sequencerViewOpen", _open);
+		if(m_sequencerView && (!_open || isSequencerViewAvailable()))
+			m_sequencerView->setOpen(_open);
 	}
 
 	void Editor::createLcd()
@@ -2920,6 +3025,19 @@ namespace mdJucePlugin
 			m_lcdInteractionInputChanged = true;
 		serviceUserSysexProgress();
 		serviceSysexDumpExport();
+		serviceBoardTracks();
+		// Closed, the board only shows the panel's button to it once the bridge runs, so the bridge, read under the
+		// device lock, is looked at twice a second.
+		const auto boardWanted = getProcessor().getConfig().getBoolValue("sequencerViewOpen", false);
+		if(m_sequencerView && (m_sequencerView->isOpen() || boardWanted || nowMilliseconds >= m_boardCheckAt))
+		{
+			m_boardCheckAt = nowMilliseconds + 500.0;
+			// Open a board left open last time once the bridge runs on its firmware.
+			const auto bridge = getRamBridge();
+			if(!m_sequencerView->isOpen() && boardWanted && bridge && bridge->isAvailable())
+				m_sequencerView->setOpen(true);
+			m_sequencerView->tick(bridge, nowMilliseconds);
+		}
 		if(m_lcdInteractionInputChanged)
 			updateLcdInteractionState();
 

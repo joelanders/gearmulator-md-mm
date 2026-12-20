@@ -145,6 +145,11 @@ namespace mdJucePlugin
 			baseLib::ChunkWriter chunk(_stream, "PMID", 1);
 			_stream.write(std::vector<uint8_t>(text.begin(), text.end()));
 		}
+		if(const auto board = getBoardTracks(); !board.empty())
+		{
+			baseLib::ChunkWriter chunk(_stream, "SEQV", 1);
+			_stream.write(std::vector<uint8_t>(board.begin(), board.end()));
+		}
 		const auto& controller = dynamic_cast<const Controller&>(getController());
 		const auto snapshot = controller.createAutomationSnapshot();
 		if(!snapshot.empty())
@@ -157,6 +162,14 @@ namespace mdJucePlugin
 	void AudioPluginAudioProcessor::loadChunkData(baseLib::ChunkReader& _reader)
 	{
 		jucePluginEditorLib::Processor::loadChunkData(_reader);
+		// A project without the board's view shows every track closed.
+		restoreBoardTracks({});
+		_reader.add("SEQV", 1, [this](baseLib::BinaryStream& _stream, uint32_t)
+		{
+			std::vector<uint8_t> text;
+			_stream.read(text);
+			restoreBoardTracks(std::string(text.begin(), text.end()));
+		});
 		_reader.add("AUTO", 1, [this](baseLib::BinaryStream& _stream, uint32_t)
 		{
 			std::vector<uint8_t> snapshot;
@@ -182,6 +195,24 @@ namespace mdJucePlugin
 				|| mode == md::RamRecordingMode::CompleteTail)
 				setRamRecordingMode(mode);
 		});
+	}
+
+	std::string AudioPluginAudioProcessor::getBoardTracks() const
+	{
+		const std::lock_guard lock(m_boardTracksMutex);
+		return m_boardTracks;
+	}
+
+	void AudioPluginAudioProcessor::setBoardTracks(std::string _text)
+	{
+		const std::lock_guard lock(m_boardTracksMutex);
+		m_boardTracks = std::move(_text);
+	}
+
+	void AudioPluginAudioProcessor::restoreBoardTracks(std::string _text)
+	{
+		setBoardTracks(std::move(_text));
+		m_boardTracksLoads.fetch_add(1, std::memory_order_acq_rel);
 	}
 
 	bool AudioPluginAudioProcessor::loadCustomData(const std::vector<uint8_t>& _sourceBuffer)

@@ -95,6 +95,14 @@ namespace mdJucePlugin
 		// Sends one panel packet to the emulated machine. False if not accepted.
 		bool sendPanelEvent(uint8_t _command, uint8_t _argument);
 
+		// The pattern board's view, saved with the project: which tracks are open and what each shows, as
+		// SequencerModel::saveTracks writes it. The board hands it in as it changes; a project that is loaded brings
+		// its own (or none) and moves boardTracksLoads(), which tells the board to take it.
+		std::string getBoardTracks() const;
+		void setBoardTracks(std::string _text);
+		void restoreBoardTracks(std::string _text);
+		uint32_t boardTracksLoads() const { return m_boardTracksLoads.load(std::memory_order_acquire); }
+
 		// Saving never overwrites a project that did not load. While no machine is running (no
 		// firmware, for example) the project that was handed in is saved back unchanged, and one that
 		// fails to load is first written to a rescue file, named in the error message.
@@ -154,6 +162,9 @@ namespace mdJucePlugin
 			static_cast<uint8_t>(md::RamRecordingMode::Original)};
 		bool m_ramRecordingModeChunkSeen = false;
 		md::PanelRowMixer m_panelRows;
+		mutable std::mutex m_boardTracksMutex;
+		std::string m_boardTracks;
+		std::atomic<uint32_t> m_boardTracksLoads{0};
 		std::unique_ptr<panelMidi::Service> m_panelMidi;
 		std::unique_ptr<computerKeyboard::Map> m_computerKeyboard;
 		JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AudioPluginAudioProcessor)

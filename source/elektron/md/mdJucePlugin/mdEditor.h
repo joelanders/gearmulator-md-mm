@@ -18,6 +18,7 @@
 #include "mdPanelMidiController.h"
 #include "mdPanelMidiService.h"
 #include "mdPanelAffordances.h"
+#include "mdSequencerView.h"
 #include "mdLib/mdfrontpanel.h"
 #include "mdLib/mdsyseximport.h"
 #include "mdLib/mdsysexdumpexport.h"
@@ -83,6 +84,10 @@ namespace mdJucePlugin
 		// Above 15 means it has not been read yet.
 		uint8_t getMachineBaseChannel() const;
 		void applyPixelPerfectPanel();
+		void createSequencerView();
+		// Hands what the board's tracks show to the processor as it changes, and takes what a loaded project brings.
+		void serviceBoardTracks();
+		std::shared_ptr<md::RamBridge> getRamBridge() const;
 		void applyLcdInteraction();
 		void applyComputerKeyboard();
 		bool isComputerKeyboardEnabled() const { return m_computerKeyboardEnabled; }
@@ -102,6 +107,11 @@ namespace mdJucePlugin
 		bool canResumeUserSysexTransfer() const;
 		void resumeUserSysexTransfer();
 		std::string getUserSysexMenuText() const;
+		// The sequencer strip under the panel. Available only on the firmware the RAM bridge was mapped on.
+		bool isSequencerViewAvailable() const;
+		bool isSequencerViewOpen() const;
+		void setSequencerViewOpen(bool _open);
+
 		bool isUserSysexTransferActive() const;
 		bool canCancelUserSysexTransfer() const;
 		bool isSysexRecording() const;
@@ -116,6 +126,7 @@ namespace mdJucePlugin
 
 	private:
 		friend struct EditorIdentityTestAccess;
+		friend struct SequencerViewTestAccess;
 
 		void timerCallback(int _timerId) override;
 
@@ -230,6 +241,10 @@ namespace mdJucePlugin
 		uint32_t m_skinLcdOn = 0;
 		uint32_t m_skinLcdOff = 0;
 		std::unique_ptr<PixelPerfectPanel> m_pixelPerfectPanel;
+		std::unique_ptr<SequencerView> m_sequencerView;
+		uint32_t m_boardTracksLoads = 0;
+		uint32_t m_boardTracksRevision = 0;
+		double m_boardCheckAt = 0;
 		md::FrontPanel m_frontPanelSnapshot;
 		bool m_frontPanelSnapshotValid = false;
 		bool m_lcdChanged = true;
