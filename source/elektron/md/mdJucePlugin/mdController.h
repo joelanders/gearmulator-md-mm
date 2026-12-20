@@ -78,6 +78,10 @@ namespace mdJucePlugin
 		// Makes the machine play a pattern, as its SET STATUS message does: at once while stopped, at the playing
 		// pattern's end while playing.
 		void selectPattern(int _pattern);
+		// Sets the tempo the sequencer runs at, bpm x 24 (SET TEMPO).
+		void setTempo(int _bpmTimes24);
+		// Puts a machine on a track as the panel does (ASSIGN MACHINE), keeping the MD's effects and routing.
+		void assignMachine(int _track, int _machine);
 		std::vector<uint8_t> createAutomationSnapshot() const;
 		bool restoreAutomationSnapshot(const std::vector<uint8_t>& _snapshot);
 

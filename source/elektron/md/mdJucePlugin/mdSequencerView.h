@@ -51,12 +51,18 @@ namespace mdJucePlugin
 		using SetMute = std::function<bool(int _track, bool _muted)>;
 		// Makes the machine play a pattern.
 		using SelectPattern = std::function<void(int _pattern)>;
+		// Sets the machine's tempo, bpm x 24.
+		using SetTempo = std::function<void(int _bpmTimes24)>;
+		// Puts a machine (its kit id) on a track.
+		using AssignMachine = std::function<void(int _track, int _machine)>;
 
 		SequencerView(md::MachineModel _model, Rml::Element& _body, Press _press, Close _close, Open _open,
 			SetKit _setKit, SetMute _setMute);
 		~SequencerView();
 
 		void setSelectPattern(SelectPattern _select) { m_selectPattern = std::move(_select); }
+		void setSetTempo(SetTempo _set) { m_setTempo = std::move(_set); }
+		void setAssignMachine(AssignMachine _assign) { m_assignMachine = std::move(_assign); }
 
 		bool isOpen() const { return m_open; }
 		void setOpen(bool _open);
@@ -77,6 +83,10 @@ namespace mdJucePlugin
 		void paintRows(juce::Graphics& _g) const;
 		void paintPageToggles(juce::Graphics& _g, int _track) const;	// -1: the ruler's, for every track
 		void paintLanes(juce::Graphics& _g) const;
+		void paintMarks(juce::Graphics& _g) const;
+		void paintMachines(juce::Graphics& _g) const;
+		void paintValueBoxes(juce::Graphics& _g) const;
+		void markTo(int _step);	// a drag across a mark's row sets each step it passes as the first
 		void paintNotes(juce::Graphics& _g) const;
 		void paintSliders(juce::Graphics& _g) const;
 		void paintSlider(juce::Graphics& _g, const SequencerModel::Rect& _r, int _track, int _param, bool _hot) const;
@@ -115,7 +125,9 @@ namespace mdJucePlugin
 			Slider,		// a slider: the selected trigs' locks on each track it reaches, or the kit's value
 			Note,		// a note: the selected notes follow the pointer, a semitone at a time
 			Move,		// a selected trig: a click, or a drag that moves the selection (alt: copies it)
-			Length		// the pattern's length: up or down, a step at a time
+			Length,		// the pattern's length: up or down, a step at a time
+			Mark,		// a mark's row: each step passed takes the first one's new state
+			Value		// swing, accent or the tempo: up or down
 		};
 
 		Rml::Element& m_body;
@@ -126,6 +138,11 @@ namespace mdJucePlugin
 		SetKit m_setKit;
 		SetMute m_setMute;
 		SelectPattern m_selectPattern;
+		SetTempo m_setTempo;
+		AssignMachine m_assignMachine;
+		SequencerModel::HitKind m_valueKind = SequencerModel::HitKind::None;	// Gesture::Value: swing, accent or tempo
+		int m_valueStart = 0;
+		int m_valueSent = 0;
 		Rml::Element* m_board = nullptr;
 		juceRmlUi::ElemCanvas* m_canvas = nullptr;
 		Rml::Element* m_openButton = nullptr;	// on the panel
@@ -140,6 +157,11 @@ namespace mdJucePlugin
 		double m_lastClockChange = -1e9;
 
 		Gesture m_gesture = Gesture::None;
+		int m_markTrack = -1;
+		md::RamFlag m_markFlag = md::RamFlag::Accent;
+		bool m_markOn = false;
+		int m_markLast = -1;
+		uint64_t m_markSent = 0;	// the steps this drag has set
 		md::PanelControl m_transport = md::PanelControl::Play;
 		float m_downX = 0;
 		float m_downY = 0;

@@ -43,6 +43,8 @@ namespace mdJucePlugin
 		static constexpr float g_semitone = 6.0f;	// a note's height in the notes lane
 		static constexpr int g_noteSpan = 13;	// the notes lane shows at least this many notes
 		static constexpr int g_notes = -2;	// the param of an MM track's notes lane, as an item
+		static constexpr int g_marks = -3;	// the param of an open track's marks: accent (MD), slide and swing
+		static constexpr float g_markRow = 13.0f;	// one mark's row
 		static constexpr float g_laneMargin = 3.0f;	// a lane's values keep this far from its edges
 		static constexpr int g_slidersPerRow = 4;
 		static constexpr float g_pageGap = 4.0f;
@@ -102,7 +104,15 @@ namespace mdJucePlugin
 			Follow,		// the machine's pattern, while the board shows another: shows it, and follows it again
 			Length,		// the pattern's length: a drag sets it
 			PatternCell,	// in the patterns: a pattern's name, to show it
-			PatternLaunch	// in the patterns: its triangle, to play it
+			PatternLaunch,	// in the patterns: its triangle, to play it
+			Mark,		// a step in an open track's marks, in a mark's row (param: md::RamFlag)
+			MarkAll,	// MD: a mark's switch to the pattern-wide mask, which plays for every track
+			Speed,		// the pattern's speed: a click takes the next
+			Swing,		// its swing amount: a drag sets it
+			Accent,		// MD: its accent amount: a drag sets it
+			Tempo,		// the machine's tempo: a drag sets it
+			Machine,	// the arrow after a track's name: opens the machines
+			MachineCell	// in the machines: one (param: its id), to put on the track
 		};
 
 		// The ruler's row stands for every track: Fold, Choice and Page there have track -1.
@@ -244,7 +254,49 @@ namespace mdJucePlugin
 		Rect launchButton() const { return {176.0f, 10.0f, 24.0f, 24.0f}; }
 		Rect patternButton() const { return {201.0f, 10.0f, 53.0f, 24.0f}; }	// one button with the launch
 		Rect lengthBox() const { return {258.0f, 10.0f, 62.0f, 24.0f}; }
+		// The pattern's speed, swing and (MD) accent, after its length; the tempo, the machine's, by undo.
+		Rect speedBox() const { return {324.0f, 10.0f, 38.0f, 24.0f}; }
+		Rect swingBox() const { return {366.0f, 10.0f, 70.0f, 24.0f}; }
+		Rect accentBox() const;	// empty on the MM, which has no accent
+		Rect tempoBox() const;
+		float tabsX() const { return followButtonX() + 52.0f + 10.0f; }	// Song and Pattern
+		int speed() const { return hasView() ? m_view.tempoMultiplier : 0; }
+		int speeds() const { return hasNotes() ? 2 : 4; }
+		static const char* speedName(int _speed);	// 1x, 2x, 3/4x, 3/2x
+		int swing() const { return hasView() ? m_view.swing : 50; }	// percent
+		int accent() const;	// MD: 0-15, as the panel shows it
+		int tempo() const { return hasView() ? m_view.tempo : 0; }	// bpm x 24
+		md::RamEdit speedEdit(int _speed) const;
+		md::RamEdit swingEdit(int _percent) const;	// kept to 50-80
+		md::RamEdit accentEdit(int _level) const;	// kept to 0-15
+
+		// The machines: opened from a track's arrow, every machine the firmware has, one to put on the track. The
+		// MD's drums stand by instrument (rows) and family (columns); its other machines, and the MM's, by family.
+		struct MachineCell
+		{
+			int id = 0;
+			std::string family;	// as in "TRX"
+			std::string name;	// the rest, as in "XT"
+			std::string label;	// what the cell says, as in "Tom"
+			Rect rect;
+		};
+		struct MachineHeading
+		{
+			std::string text;	// a row's name, as in "Bass drum", or a column's, as in "TRX"
+			std::string detail;	// after a column's name, as in "analog"
+			Rect rect;
+			bool column = false;
+		};
+		void openMachines(int _track);
+		void closeMachines() { m_machinesTrack = -1; }
+		int machinesTrack() const { return m_machinesTrack; }
+		Rect machinesRect() const;
+		std::vector<MachineCell> machineCells() const;
+		std::vector<MachineHeading> machineHeadings() const;
+		Rect machineArrow(int _track) const;	// after the track's name
+		int machineId(int _track) const;	// -1 unknown
 		Rect followButton() const;	// empty while following
+		float followButtonX() const { return hasNotes() ? 440.0f : 506.0f; }
 		Rect patternsRect() const;
 		Rect patternCell(int _pattern) const;
 
@@ -382,10 +434,11 @@ namespace mdJucePlugin
 			bool trig = false;
 			int note = -1;	// MM
 			std::vector<std::pair<uint8_t, uint8_t>> locks;	// parameter and value, by parameter
+			uint8_t marks = 0;	// bit by md::RamFlag: the track's own accent, slide and swing, trig or not
 
 			bool operator==(const StepState& _o) const
 			{
-				return trig == _o.trig && note == _o.note && locks == _o.locks;
+				return trig == _o.trig && note == _o.note && locks == _o.locks && marks == _o.marks;
 			}
 		};
 		StepState stepState(int _track, int _step) const;
@@ -453,7 +506,22 @@ namespace mdJucePlugin
 		float pageGridWidth() const;
 		Rect pageToggleRect(int _track, int _group) const;	// -1: in the ruler's row
 		// The notes lane: the notes from noteLow() at its bottom to noteHigh() at its top, one g_semitone each.
-		float notesTop(int _track) const { return rowTop(_track) + m_rowHeight; }
+		float notesTop(int _track) const { return marksTop(_track) + marksHeight(_track); }
+		// Marks: under an open track's row, a row of steps for each of accent (MD), slide and swing. On the MD each
+		// plays from the track's own steps, or with its switch on from the pattern's, the same for every track.
+		// They show with the toggle after the page toggles, kept as a page past the last group.
+		int marksGroup() const { return static_cast<int>(groups().size()); }
+		bool hasGroup(int _track, int _group) const { return _group == marksGroup() || !slots(_track, _group).empty(); }
+		int markRows() const { return hasNotes() ? 2 : 3; }
+		md::RamFlag markFlag(int _row) const { return static_cast<md::RamFlag>(hasNotes() ? _row + 1 : _row); }
+		float marksTop(int _track) const { return rowTop(_track) + m_rowHeight; }
+		float marksHeight(int _track) const;	// zero while closed
+		Rect markCell(int _track, int _row, int _step) const;
+		Rect markAllRect(int _track, int _row) const;	// MD: the switch, in the sliders' column
+		bool mark(int _track, int _step, md::RamFlag _flag) const;	// as it plays
+		bool markAll(md::RamFlag _flag) const;	// MD: the pattern's steps play for every track
+		md::RamEdit markEdit(int _track, int _step, md::RamFlag _flag, bool _on) const;	// the steps that play
+		md::RamEdit markAllEdit(md::RamFlag _flag, bool _on) const;
 		float notesHeight(int _track) const;	// zero while closed, and on the MD
 		int noteLow(int _track) const;
 		int noteHigh(int _track) const;
@@ -552,6 +620,9 @@ namespace mdJucePlugin
 		bool m_follow = true;
 		int m_cued = -1;
 		bool m_patternsOpen = false;
+		int m_machinesTrack = -1;
+		std::vector<MachineCell> machineLayout(Rect& _rect, std::vector<MachineHeading>* _headings = nullptr) const;
+		Hit machinesHit(float _x, float _y) const;
 
 		std::vector<Trig> m_picked;	// sorted
 		std::vector<int> m_pickedTracks;	// sorted

@@ -162,7 +162,10 @@ namespace mdJucePlugin
 		{
 			if(_a.pattern != _b.pattern || _a.length != _b.length || _a.trigs != _b.trigs || _a.notes != _b.notes
 				|| _a.rowCount != _b.rowCount || _a.kit.name != _b.kit.name || _a.kit.machines != _b.kit.machines
-				|| _a.kit.params != _b.kit.params || _a.mutes != _b.mutes)
+				|| _a.kit.params != _b.kit.params || _a.mutes != _b.mutes || _a.flags != _b.flags
+				|| _a.flagsAll != _b.flagsAll || _a.flagsAllOn != _b.flagsAllOn || _a.accentAmount != _b.accentAmount
+				|| _a.swing != _b.swing || _a.tempoMultiplier != _b.tempoMultiplier || _a.scale != _b.scale
+				|| _a.mmTrigs != _b.mmTrigs || _a.tempo != _b.tempo)
 				return false;
 			for(int r = 0; r < _a.rowCount; ++r)
 			{
@@ -456,6 +459,7 @@ namespace mdJucePlugin
 				.getSmallestIntegerContainer());
 			paintRows(_g);
 			paintLanes(_g);
+			paintMarks(_g);
 			paintNotes(_g);
 			paintSliders(_g);
 		}
@@ -479,6 +483,7 @@ namespace mdJucePlugin
 		}
 		paintMenu(_g);
 		paintPatterns(_g);
+		paintMachines(_g);
 	}
 
 	void SequencerView::paintTopBar(juce::Graphics& _g) const
@@ -512,16 +517,16 @@ namespace mdJucePlugin
 		}
 
 		paintPatternsBar(_g);
-		if(m.hasView())
-			text(_g, m.kitName(), {516, 0, 150, Model::g_topBar}, 13.0f, rgb(0xaab1bb));
+		paintValueBoxes(_g);
 
 		// Song and pattern: only the pattern view exists so far.
+		const auto tx = m.tabsX();
 		_g.setColour(rgb(g_well));
-		_g.fillRoundedRectangle(384.0f, 10.0f, 118.0f, 24.0f, 4.0f);
-		text(_g, "Song", {386, 12, 48, 20}, 13.0f, rgb(g_off), juce::Justification::centred);
+		_g.fillRoundedRectangle(tx, 10.0f, 118.0f, 24.0f, 4.0f);
+		text(_g, "Song", {tx + 2, 12, 48, 20}, 13.0f, rgb(g_off), juce::Justification::centred);
 		_g.setColour(rgb(g_tabOn));
-		_g.fillRoundedRectangle(436.0f, 12.0f, 64.0f, 20.0f, 3.0f);
-		text(_g, "Pattern", {436, 12, 64, 20}, 13.0f, rgb(g_bright), juce::Justification::centred);
+		_g.fillRoundedRectangle(tx + 52, 12.0f, 64.0f, 20.0f, 3.0f);
+		text(_g, "Pattern", {tx + 52, 12, 64, 20}, 13.0f, rgb(g_bright), juce::Justification::centred);
 
 		const auto panel = rect(m.panelButton());
 		_g.setColour(rgb(g_button));
@@ -563,6 +568,20 @@ namespace mdJucePlugin
 		const auto hot = [&](const HitKind _kind) { return hover.kind == _kind && hover.track < 0; };
 		_g.setColour(rgb(hot(HitKind::Fold) ? g_bright : m.allOpen() ? g_soft : g_dim));
 		chevron(_g, 8.0f, cy, m.allOpen());
+		// The kit, over the tracks' machines.
+		if(m.hasView())
+		{
+			// A long one gets smaller, then narrower, short of the step numbers.
+			const auto kit = utf8(m.kitName());
+			const auto room = Model::g_gutter - 6.0f - 24.0f;
+			auto size = 11.5f;
+			while(size > 9.0f && juce::Font(size).getStringWidthFloat(kit) > room)
+				size -= 0.5f;
+			_g.setColour(rgb(0xaab1bb));
+			_g.setFont(juce::Font(size));
+			_g.drawFittedText(kit, juce::Rectangle<float>(24.0f, Model::g_topBar, room, Model::g_ruler).toNearestInt(),
+				juce::Justification::centredLeft, 1, 0.7f);
+		}
 		const auto allMenu = m.menuOpen() && m.menuTrack() < 0;
 		textAt(_g, "All", m.choiceX() - 10.0f, baseline, 10.5f, rgb(hot(HitKind::Choice) || allMenu ? g_bright : g_label),
 			Align::Right);
@@ -697,8 +716,17 @@ namespace mdJucePlugin
 			// Long machine names (SWAVE-PULS) get a smaller size rather than an ellipsis.
 			const auto name = utf8(m.trackName(t));
 			auto size = 12.0f;
-			while(size > 10.0f && juce::Font(size).getStringWidthFloat(name) > x0 - 34)
+			while(size > 9.0f && juce::Font(size).getStringWidthFloat(name) > x0 - 47)
 				size -= 0.5f;
+			// The machines open from the arrow after the name, shown with the row's other controls.
+			const auto machinesHere = m.machinesTrack() == t;
+			const auto arrowHot = mine && hover.kind == HitKind::Machine;
+			if(open || rowHot || machinesHere || arrowHot)
+			{
+				const auto a = m.machineArrow(t);
+				_g.setColour(rgb(arrowHot || machinesHere ? g_bright : g_dim));
+				chevron(_g, a.x + a.w / 2, a.y + a.h / 2, true);
+			}
 			// A silent track's name and trigs are dimmed.
 			const auto nameColour = linked ? colour : rgb(nameHot ? g_bright : g_soft);
 			textAt(_g, m.trackName(t), 30.0f, cy + 4.3f, size, silent ? nameColour.withMultipliedAlpha(0.45f) : nameColour);
@@ -763,21 +791,138 @@ namespace mdJucePlugin
 		const auto& m = m_model;
 		const auto& hover = m.hover();
 		const auto groups = m.groups();
-		for(int g = 0; g < static_cast<int>(groups.size()); ++g)
+		for(int g = 0; g <= m.marksGroup(); ++g)
 		{
 			const auto r = rect(m.pageToggleRect(_track, g));
 			auto has = false;
 			for(int t = 0; t < m.tracks() && !has; ++t)
-				has = (_track < 0 || t == _track) && !m.slots(t, g).empty();
+				has = (_track < 0 || t == _track) && m.hasGroup(t, g);
 			const auto on = has && m.showsPage(_track, g);
 			const auto some = has && !on && _track < 0 && m.showsPageSomewhere(g);
 			const auto hot = has && hover.kind == HitKind::Page && hover.track == _track && hover.group == g;
 			_g.setColour(rgb(on ? 0x5a616b : some ? 0x3e434b : g_button, has ? 1.0f : 0.4f));
 			_g.fillRoundedRectangle(r, 1.5f);
 			if(has)
-				textAt(_g, Model::pageLetter(groups[static_cast<size_t>(g)].name), r.getCentreX(),
+				textAt(_g, g == m.marksGroup() ? std::string("M") : Model::pageLetter(groups[static_cast<size_t>(g)].name),
+					r.getCentreX(),
 					r.getBottom() - std::max(1.5f, (r.getHeight() - 6.0f) / 2), std::min(7.5f, r.getHeight()),
 					rgb(on ? g_white : hot ? g_bright : some ? g_label : g_faint), Align::Centre);
+		}
+	}
+
+	void SequencerView::paintValueBoxes(juce::Graphics& _g) const
+	{
+		// The pattern's speed (a click takes the next), swing and accent, and the tempo: a drag up or down sets them.
+		const auto& m = m_model;
+		if(!m.hasView())
+			return;
+		const auto& hover = m.hover();
+		const auto box = [&](const Model::Rect& _r, const HitKind _kind, const std::string& _text)
+		{
+			if(_r.w <= 0)
+				return;
+			const auto hot = hover.kind == _kind || (m_gesture == Gesture::Value && m_valueKind == _kind);
+			_g.setColour(rgb(hot ? g_tabOn : g_well));
+			_g.fillRoundedRectangle(rect(_r), 4.0f);
+			text(_g, _text, rect(_r), 12.5f, rgb(hot ? g_bright : g_text), juce::Justification::centred);
+		};
+		const auto dragging = [&](const HitKind _kind, const int _value)
+		{
+			return m_gesture == Gesture::Value && m_valueKind == _kind ? m_valueSent : _value;
+		};
+		box(m.speedBox(), HitKind::Speed, Model::speedName(m.speed()));
+		box(m.swingBox(), HitKind::Swing, "Swing " + std::to_string(dragging(HitKind::Swing, m.swing())) + "%");
+		box(m.accentBox(), HitKind::Accent, "Accent " + std::to_string(dragging(HitKind::Accent, m.accent())));
+		// The tempo in tenths of a bpm while dragged; the machine keeps it in 24ths.
+		const auto tenths = m_gesture == Gesture::Value && m_valueKind == HitKind::Tempo ? m_valueSent
+			: (m.tempo() * 10 + 12) / 24;
+		if(m.tempo() > 0)
+			box(m.tempoBox(), HitKind::Tempo, std::to_string(tenths / 10) + '.' + std::to_string(tenths % 10) + " bpm");
+	}
+
+	void SequencerView::paintMachines(juce::Graphics& _g) const
+	{
+		// Every machine, by family; the track's own lit.
+		const auto& m = m_model;
+		const auto t = m.machinesTrack();
+		if(t < 0)
+			return;
+		const auto r = rect(m.machinesRect());
+		juce::DropShadow(juce::Colours::black.withAlpha(0.5f), 28, {0, 10}).drawForRectangle(_g, r.toNearestInt());
+		_g.setColour(rgb(g_menu));
+		_g.fillRoundedRectangle(r, 6.0f);
+		_g.setColour(rgb(g_menuEdge));
+		_g.drawRoundedRectangle(r.reduced(0.5f), 6.0f, 1.0f);
+		textAt(_g, "Track " + std::to_string(t + 1) + " machine", r.getX() + Model::g_menuPad + 6.0f,
+			r.getY() + Model::g_menuPad + 14.0f, 12.0f, rgb(g_bright));
+		for(const auto& h : m.machineHeadings())
+		{
+			const auto area = rect(h.rect);
+			if(!h.column)
+			{
+				textAt(_g, h.text, area.getX() + 6.0f, area.getBottom() - 6.5f, 11.0f, rgb(g_label));
+				continue;
+			}
+			// A family over its column: its name, then what it is.
+			const auto baseline = area.getBottom() - 5.0f;
+			textAt(_g, h.text, area.getX() + 2.0f, baseline, 11.0f, rgb(g_text));
+			const auto width = juce::Font(11.0f).getStringWidthFloat(utf8(h.text));
+			textAt(_g, h.detail, area.getX() + 2.0f + width + 5.0f, baseline, 11.0f, rgb(g_label));
+		}
+		const auto& hover = m.hover();
+		const auto current = m.machineId(t);
+		for(const auto& c : m.machineCells())
+		{
+			const auto cell = rect(c.rect);
+			const auto hot = hover.kind == HitKind::MachineCell && hover.param == c.id;
+			_g.setColour(rgb(c.id == current ? g_toggleOn : hot ? g_menuHover : g_patternCell));
+			_g.fillRoundedRectangle(cell, 3.0f);
+			// A long name gets narrower before it gets cut.
+			_g.setColour(rgb(c.id == current || hot ? g_white : g_text));
+			_g.setFont(juce::Font(11.0f));
+			_g.drawFittedText(utf8(c.label), cell.reduced(3.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1,
+				0.8f);
+		}
+	}
+
+	void SequencerView::paintMarks(juce::Graphics& _g) const
+	{
+		// An open track's marks: a row of steps for each, lit in the track's colour; on the MD, with its switch on, in
+		// grey, the pattern's steps that play for every track.
+		const auto& m = m_model;
+		const auto& hover = m.hover();
+		static const char* const names[] = {"Accent", "Slide", "Swing"};
+		for(const auto& item : m.items())
+		{
+			if(item.param != Model::g_marks)
+				continue;
+			const auto t = item.track;
+			for(int r = 0; r < m.markRows(); ++r)
+			{
+				const auto flag = m.markFlag(r);
+				const auto all = m.markAll(flag);
+				const auto y = m.marksTop(t) + Model::g_markRow * static_cast<float>(r);
+				textAt(_g, names[static_cast<int>(flag)], m.sliderX() + 2.0f, y + Model::g_markRow - 3.5f, 9.5f, rgb(g_label));
+				if(const auto a = m.markAllRect(t, r); a.w > 0)
+				{
+					const auto hot = hover.kind == HitKind::MarkAll && hover.track == t && hover.param == static_cast<int>(flag);
+					_g.setColour(rgb(all ? 0x5a616b : g_button));
+					_g.fillRoundedRectangle(rect(a), 2.0f);
+					textAt(_g, "All", a.x + a.w / 2, a.y + a.h - 2.5f, 8.5f, rgb(all ? g_white : hot ? g_bright : g_faint),
+						Align::Centre);
+				}
+				for(int s = 0; s < m.steps(); ++s)
+				{
+					const auto c = rect(m.markCell(t, r, s));
+					const auto hot = hover.kind == HitKind::Mark && hover.track == t && hover.step == s
+						&& hover.param == static_cast<int>(flag);
+					if(m.mark(t, s, flag))
+						_g.setColour(all ? rgb(g_soft, 0.8f) : rgb(m.trackColour(t), 0.85f));
+					else
+						_g.setColour(rgb(g_button, hot ? 1.0f : 0.6f));
+					_g.fillRoundedRectangle(c, 1.5f);
+				}
+			}
 		}
 	}
 
@@ -1367,6 +1512,7 @@ namespace mdJucePlugin
 		case HitKind::MenuOutside:
 			m_model.closeMenu();
 			m_model.closePatterns();
+			m_model.closeMachines();
 			m_model.setHover({});
 			break;
 		case HitKind::Launch:
@@ -1450,6 +1596,44 @@ namespace mdJucePlugin
 			m_gesture = Gesture::Note;
 			m_model.setHover(hit);
 			break;
+		case HitKind::Speed:
+			send(m_model.speedEdit((m_model.speed() + 1) % m_model.speeds()));
+			break;
+		case HitKind::Swing:
+		case HitKind::Accent:
+		case HitKind::Tempo:
+			m_gesture = Gesture::Value;
+			m_valueKind = hit.kind;
+			m_valueStart = hit.kind == HitKind::Swing ? m_model.swing() : hit.kind == HitKind::Accent ? m_model.accent()
+				: (m_model.tempo() * 10 + 12) / 24;
+			m_valueSent = m_valueStart;
+			break;
+		case HitKind::Machine:
+			m_model.openMachines(hit.track);
+			m_model.setHover({});
+			break;
+		case HitKind::MachineCell:
+			if(m_assignMachine && hit.param != m_model.machineId(hit.track))
+				m_assignMachine(hit.track, hit.param);
+			m_model.closeMachines();
+			m_model.setHover({});
+			break;
+		case HitKind::Mark:
+			m_gesture = Gesture::Mark;
+			m_markTrack = hit.track;
+			m_markFlag = static_cast<md::RamFlag>(hit.param);
+			m_markOn = !m_model.mark(hit.track, hit.step, m_markFlag);
+			m_markLast = -1;
+			m_markSent = 0;
+			markTo(hit.step);
+			break;
+		case HitKind::MarkAll:
+		{
+			// The panel's ALL: not a step to undo, as it changes no step.
+			const auto flag = static_cast<md::RamFlag>(hit.param);
+			send(m_model.markAllEdit(flag, !m_model.markAll(flag)));
+			break;
+		}
 		case HitKind::Cell:
 			// A click acts when the button comes up. A drag from a selected trig moves the selection; from anywhere
 			// else, it sweeps a rectangle.
@@ -1596,6 +1780,31 @@ namespace mdJucePlugin
 			repaint();
 			break;
 		}
+		case Gesture::Mark:
+			markTo(static_cast<int>(m_model.stepAt(x)));
+			break;
+		case Gesture::Value:
+		{
+			// Swing a percent, accent a level, the tempo a bpm per step; shift, a tenth of a bpm.
+			const auto perStep = Model::g_lengthDrag * (fine && m_valueKind != HitKind::Tempo ? 4.0f : 1.0f);
+			auto delta = static_cast<int>(std::lround((m_downY - y) / perStep));
+			if(m_valueKind == HitKind::Tempo && !fine)
+				delta *= 10;
+			const auto value = m_valueKind == HitKind::Swing ? std::clamp(m_valueStart + delta, 50, 80)
+				: m_valueKind == HitKind::Accent ? std::clamp(m_valueStart + delta, 0, 15)
+				: std::clamp(m_valueStart + delta, 300, 3000);
+			if(value == m_valueSent)
+				break;
+			m_valueSent = value;
+			if(m_valueKind == HitKind::Swing)
+				send(m_model.swingEdit(value));
+			else if(m_valueKind == HitKind::Accent)
+				send(m_model.accentEdit(value));
+			else if(m_setTempo)
+				m_setTempo((value * 24 + 5) / 10);
+			repaint();
+			break;
+		}
 		case Gesture::Length:
 		{
 			const auto perStep = Model::g_lengthDrag * (fine ? 4.0f : 1.0f);
@@ -1620,6 +1829,14 @@ namespace mdJucePlugin
 		m_gesture = Gesture::None;
 		switch(gesture)
 		{
+		case Gesture::Mark:
+			m_markTrack = -1;
+			repaint();
+			break;
+		case Gesture::Value:
+			m_valueKind = HitKind::None;
+			repaint();
+			break;
 		case Gesture::Move:
 			m_model.setMovePreview({});
 			if(m_moved && _commit)
@@ -1725,6 +1942,23 @@ namespace mdJucePlugin
 		// A full queue drops the edit; the published pattern shows what landed.
 		if(const auto bridge = m_bridge.lock())
 			(void)bridge->submit(_edit);
+	}
+
+	void SequencerView::markTo(const int _step)
+	{
+		if(m_markTrack < 0)
+			return;
+		// Every step from the last one set, so a quick drag leaves none out.
+		const auto from = m_markLast < 0 ? _step : m_markLast;
+		for(int s = std::min(from, _step); s <= std::max(from, _step); ++s)
+		{
+			if(s < 0 || s >= m_model.steps() || (m_markSent >> s & 1) || m_model.mark(m_markTrack, s, m_markFlag) == m_markOn)
+				continue;
+			m_markSent |= 1ull << s;
+			submit(m_model.markEdit(m_markTrack, s, m_markFlag, m_markOn));
+		}
+		m_markLast = _step;
+		repaint();
 	}
 
 	void SequencerView::submitAll(const std::optional<std::vector<md::RamEdit>>& _edits)

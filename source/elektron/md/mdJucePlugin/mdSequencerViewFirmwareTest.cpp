@@ -137,7 +137,11 @@ namespace
 			{
 				md::RamPatternView view;
 				md::MicrocontrollerRamBridgeMemory memory(_device.getHardware().getUC());
-				_device.getRamBridge()->readPattern(memory, _pattern, view);
+				const auto& bridge = *_device.getRamBridge();
+				bridge.readPattern(memory, _pattern, view);
+				// As the bridge publishes it: with the working kit and the tempo.
+				bridge.readKit(memory, view.kit);
+				view.tempo = bridge.readTempo(memory);
 				return view;
 			});
 		}
@@ -574,6 +578,47 @@ namespace
 		require(landedAt(run) && goneFrom(free), "undo did not move them back");
 		std::cout << "  copy, paste and a drag move four trigs with their locks to step " << free + 1 << "; undo puts them back\n";
 
+		// Marks: the toggle after the page toggles shows them. A drag across slide's row sets four steps; undo takes
+		// them away. On the MD, swing's switch plays the pattern's steps for every track.
+		board.click(board.centre(model.pageToggleRect(track, model.marksGroup())));
+		board.settle(2);
+		require(model.marksHeight(track) > 0, "the marks toggle showed no marks");
+		const auto slideRow = mm ? 0 : 1;
+		require(model.markFlag(slideRow) == md::RamFlag::Slide, "slide's row");
+		const auto slides = [&]
+		{
+			const auto v = machine.readPattern(pattern);
+			return mm ? v.mmTrigs[static_cast<size_t>(md::RamMmTrig::Slide)][static_cast<size_t>(track)]
+				: md::effectiveFlags(v, md::RamFlag::Slide, track);
+		};
+		const auto slidesBefore = slides();
+		int s0 = 0;
+		while(s0 + 3 < model.steps() && (slidesBefore >> s0 & 0xf) != 0)
+			++s0;
+		require(s0 + 3 < model.steps(), "no four steps without slide");
+		snapshot("_marks_before");
+		board.drag(board.centre(model.markCell(track, slideRow, s0)), board.centre(model.markCell(track, slideRow, s0 + 3)));
+		board.settle();
+		const auto four = 0xfull << s0;
+		require(slides() == (slidesBefore | four) && model.mark(track, s0 + 3, md::RamFlag::Slide),
+			"the drag did not set slide on four steps");
+		snapshot("_marks");
+		board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+		board.settle();
+		require(slides() == slidesBefore, "undo did not take the slides away");
+		if(!mm)
+		{
+			const auto allOn = [&] { return (machine.readPattern(pattern).flagsAllOn >> 2 & 1) != 0; };
+			const auto was = allOn();
+			board.click(board.centre(model.markAllRect(track, 2)));
+			board.settle();
+			require(allOn() != was && model.markAll(md::RamFlag::Swing) != was, "swing's switch did not change");
+			board.click(board.centre(model.markAllRect(track, 2)));
+			board.settle();
+			require(allOn() == was, "swing's switch did not change back");
+		}
+		std::cout << "  marks: a drag set slide on steps " << s0 + 1 << " to " << s0 + 4 << " and undo cleared them\n";
+
 		// In the lane, a drag on one picked trig sets it alone.
 		const auto laneX = [&](const int _step) { return model.stepX(_step) + model.stepWidth() / 2; };
 		const auto laneY = [&](const int _value) { return model.laneValueY(model.laneTop(track, lane), _value); };
@@ -958,6 +1003,96 @@ namespace
 		board.up();
 		board.settle(60);
 		require(model.playStep() < 0, "play button did not stop the sequencer");
+
+		// The top bar: a click takes the next speed; a drag up or down sets swing, accent and the tempo.
+		{
+			const auto dragBy = [&](const SequencerModel::Rect& _r, const float _up)
+			{
+				board.drag(board.centre(_r), board.point(_r.x + _r.w / 2, _r.y + _r.h / 2 - _up));
+				board.settle(4);
+			};
+			const auto start = machine.readPattern(pattern);
+			board.click(board.centre(model.speedBox()));
+			board.settle(2);
+			require(machine.readPattern(pattern).tempoMultiplier == (start.tempoMultiplier + 1) % model.speeds()
+				&& model.speed() == (start.tempoMultiplier + 1) % model.speeds(), "a click did not take the next speed");
+			for(int k = 1; k < model.speeds(); ++k)
+			{
+				board.click(board.centre(model.speedBox()));
+				board.settle(2);
+			}
+			require(machine.readPattern(pattern).tempoMultiplier == start.tempoMultiplier, "the speeds did not come round");
+
+			const auto swingBy = start.swing <= 75 ? 5 : -5;
+			dragBy(model.swingBox(), static_cast<float>(swingBy) * SequencerModel::g_lengthDrag);
+			require(machine.readPattern(pattern).swing == start.swing + swingBy && model.swing() == start.swing + swingBy,
+				"the drag did not set swing");
+			dragBy(model.swingBox(), static_cast<float>(-swingBy) * SequencerModel::g_lengthDrag);
+			require(machine.readPattern(pattern).swing == start.swing, "swing did not go back");
+
+			if(!mm)
+			{
+				const auto level = model.accent();
+				const auto accentBy = level <= 12 ? 3 : -3;
+				dragBy(model.accentBox(), static_cast<float>(accentBy) * SequencerModel::g_lengthDrag);
+				require(machine.readPattern(pattern).accentAmount == md::RamBridge::mdAccentValue(level + accentBy)
+					&& model.accent() == level + accentBy, "the drag did not set accent");
+				dragBy(model.accentBox(), static_cast<float>(-accentBy) * SequencerModel::g_lengthDrag);
+				require(model.accent() == level, "accent did not go back");
+			}
+
+			require(start.tempo > 0 && model.tempo() == start.tempo, "no tempo read");
+			dragBy(model.tempoBox(), 2 * SequencerModel::g_lengthDrag);
+			const auto faster = machine.readPattern(pattern).tempo;
+			require(std::abs(faster - (start.tempo + 48)) <= 1 && model.tempo() == faster,
+				"the drag did not set the tempo two bpm up");
+			dragBy(model.tempoBox(), -2 * SequencerModel::g_lengthDrag);
+			require(std::abs(machine.readPattern(pattern).tempo - start.tempo) <= 1, "the tempo did not go back");
+			std::cout << "  speed came round, swing " << int(start.swing) << "% and back, tempo " << start.tempo / 24.0 << " to "
+				<< faster / 24.0 << " bpm and back\n";
+		}
+
+		// The machines: the arrow after a track's name opens them; one chosen goes on the track, and back.
+		{
+			const auto t = 0;
+			const auto own = model.machineId(t);
+			board.click(board.centre(model.machineArrow(t)));
+			board.settle(1);
+			require(model.machinesTrack() == t, "the arrow did not open the machines");
+			const auto cells = model.machineCells();
+			const auto at = std::find_if(cells.begin(), cells.end(), [&](const SequencerModel::MachineCell& _c)
+			{
+				return _c.id == own;
+			});
+			require(at != cells.end(), "the track's machine is not among the machines");
+			const auto other = std::find_if(cells.begin(), cells.end(), [&](const SequencerModel::MachineCell& _c)
+			{
+				return _c.family == at->family && _c.id != own;
+			});
+			require(other != cells.end(), "no other machine in the family");
+			snapshot("_machines");
+			const auto chosen = *other;
+			board.click(board.centre(chosen.rect));
+			const auto waitFor = [&](const int _id)
+			{
+				for(int k = 0; k < 40 && machine.readPattern(pattern).kit.machines[static_cast<size_t>(t)] != _id; ++k)
+					board.settle(2);
+				board.settle(2);
+				return machine.readPattern(pattern).kit.machines[static_cast<size_t>(t)] == _id;
+			};
+			require(model.machinesTrack() < 0 && waitFor(chosen.id), "the machine was not put on the track");
+			require(model.trackName(t) == chosen.family + '-' + chosen.name, "the track's name did not follow its machine");
+			board.click(board.centre(model.machineArrow(t)));
+			board.settle(1);
+			const auto back = model.machineCells();
+			board.click(board.centre(std::find_if(back.begin(), back.end(), [&](const SequencerModel::MachineCell& _c)
+			{
+				return _c.id == own;
+			})->rect));
+			require(waitFor(own), "the track's machine did not come back");
+			std::cout << "  track 1: " << chosen.family << '-' << chosen.name << " (" << chosen.label
+				<< ") put on and taken off again\n";
+		}
 
 		// The panel button goes back to the panel.
 		board.click(board.centre(model.panelButton()));

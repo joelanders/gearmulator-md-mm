@@ -228,8 +228,8 @@ namespace md
 		RamEditResult clearLock(RamBridgeMemory& _mem, int _pattern, int _track, int _param, int _step);
 		RamEditResult setSongRowPattern(RamBridgeMemory& _mem, int _row, uint8_t _pattern);
 		// A pattern's length, 2 to 64 steps, as the panel's scale setup sets it. The MD holds a pattern in pages of 16
-		// steps, its scale: a length past the pages it has adds pages, each filled as the scale setup fills it, and a
-		// shorter length keeps them, so a longer one brings their steps back. The MM plays a new length at once; the
+		// steps, its scale: a length past the pages it has adds pages as setScale does, and a shorter length keeps
+		// them, so a longer one brings their steps back. The MM plays a new length at once; the
 		// MD, playing, takes it as the pattern next starts over.
 		RamEditResult setLength(RamBridgeMemory& _mem, int _pattern, int _length);
 		// Accent, slide or swing on one step of a track's own mask, or with _track RamEdit::g_allTracks of the MD's
@@ -290,10 +290,6 @@ namespace md
 		bool rowEmpty(RamBridgeMemory& _mem, int _pattern, int _row) const;
 		void removeRow(RamBridgeMemory& _mem, int _pattern, int _track, int _param);
 		void addToLockCount(RamBridgeMemory& _mem, int _pattern, int _delta);
-		static uint32_t stepBit(uint32_t _low, uint32_t _high, int _step, uint8_t& _bit);
-		template<typename F> void forEachWord(int _pattern, bool _trigs, F&& _f) const;
-		void copyStep(RamBridgeMemory& _mem, int _pattern, int _from, int _to);
-		void addPage(RamBridgeMemory& _mem, int _pattern);
 		uint32_t trackFlags(int _pattern) const;
 		uint32_t mmBlock(int _pattern, RamMmTrig _block, int _track) const;
 		static uint64_t read64(RamBridgeMemory& _mem, uint32_t _low, uint32_t _high);

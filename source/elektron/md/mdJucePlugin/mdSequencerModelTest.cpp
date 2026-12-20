@@ -209,9 +209,20 @@ namespace
 		require(m.lanes(3).empty() && m.pages(3).size() == 1 && m.pages(3)[0].sliders.size() == 7,
 			"a track without locks opens on its machine's page");
 		require(m.pagesHeight(3) == 7 + 2 * SequencerModel::g_pageRow, "seven sliders in two rows");
-		require(m.rowTop(1) == m.rowTop(0) + std::max(2 * m.rowHeight(), m.pagesHeight(0)),
-			"a track takes its row and lanes, or its pages");
-		require(m.trackBottom(3) - m.rowTop(3) == m.pagesHeight(3), "a page taller than the row");
+		require(m.marksHeight(0) == 0, "marks hidden until chosen");
+		m.togglePage(0, m.marksGroup());
+		require(m.marksHeight(0) == 3 * SequencerModel::g_markRow && m.pages(0).size() == 1 && m.marksHeight(1) == 0,
+			"the marks toggle shows the open track's marks, with no page of its own");
+		require(m.hitTest(m.markCell(0, 1, 5).x + 2, m.markCell(0, 1, 5).y + 2) == SequencerModel::Hit{
+			HitKind::Mark, 0, 5, static_cast<int>(md::RamFlag::Slide)}, "a mark's step");
+		require(m.hitTest(m.markAllRect(0, 2).x + 2, m.markAllRect(0, 2).y + 2).kind == HitKind::MarkAll,
+			"swing's switch to the pattern's steps");
+		require(m.rowTop(1) == m.rowTop(0) + std::max(2 * m.rowHeight() + m.marksHeight(0), m.pagesHeight(0)),
+			"a track takes its row, marks and lanes, or its pages");
+		m.togglePage(0, m.marksGroup());
+		require(m.marksHeight(0) == 0 && m.trackView(0).open, "marks hidden again");
+		require(m.trackBottom(3) - m.rowTop(3) == std::max(m.pagesHeight(3), m.rowHeight() + m.marksHeight(3)),
+			"a track without lanes takes its row and marks, or its page");
 		requireCells(m, "two open");
 
 		// Lanes, their sliders and pages are hit where they are drawn.
@@ -587,6 +598,135 @@ namespace
 		require(m.moveEdits(0, 1, false).has_value(), "a move needing no new row goes ahead");
 	}
 
+	void testMarksTravel()
+	{
+		using Kind = md::RamEdit::Kind;
+		SequencerModel m(md::MachineModel::Machinedrum, g_width, g_height);
+		auto view = busyView();
+		view.flags[static_cast<size_t>(md::RamFlag::Accent)][0] |= 1ull << 4;
+		m.setView(view);
+		require(m.mark(0, 4, md::RamFlag::Accent) && !m.mark(0, 8, md::RamFlag::Accent), "the track's own accent");
+
+		// A pasted trig takes its accent along; a moved one leaves none behind.
+		m.clickCell(0, 4, false, false);
+		m.copySelection();
+		m.clickCell(2, 20, false, false);
+		const auto pasted = m.pasteEdits();
+		const auto has = [](const std::vector<md::RamEdit>& _edits, const int _track, const int _step, const bool _on)
+		{
+			return std::any_of(_edits.begin(), _edits.end(), [&](const md::RamEdit& _e)
+			{
+				return _e.kind == Kind::Flag && _e.track == _track && _e.step == _step && _e.on == _on
+					&& _e.param == static_cast<uint8_t>(md::RamFlag::Accent);
+			});
+		};
+		require(pasted && has(*pasted, 2, 20, true), "the paste carries the accent");
+		m.clickCell(0, 4, false, false);
+		const auto moved = m.moveEdits(0, 1, false);
+		require(moved && has(*moved, 0, 5, true) && has(*moved, 0, 4, false), "the move carries the accent");
+
+		// Undo of a mark set by hand takes it away again.
+		m.recordEdit(m.markEdit(1, 9, md::RamFlag::Accent, true));
+		m.endChange();
+		const auto undo = m.undo();
+		require(has(undo.edits, 1, 9, false), "undo takes the mark away");
+	}
+
+	void testTopBarAndMachines()
+	{
+		using Kind = md::RamEdit::Kind;
+		SequencerModel m(md::MachineModel::Machinedrum, g_width, g_height);
+		auto view = busyView();
+		view.swing = 58;
+		view.accentAmount = 127;
+		view.tempo = 120 * 24;
+		view.tempoMultiplier = 1;
+		m.setView(view);
+		require(centreHit(m, m.speedBox()).kind == HitKind::Speed && centreHit(m, m.swingBox()).kind == HitKind::Swing
+			&& centreHit(m, m.accentBox()).kind == HitKind::Accent && centreHit(m, m.tempoBox()).kind == HitKind::Tempo,
+			"the top bar's boxes");
+		require(m.tempoBox().right() < m.undoButton().x && m.accentBox().right() < m.followButtonX()
+			&& m.followButtonX() + 52 < m.tabsX() && m.tabsX() + 118 < m.tempoBox().x, "the boxes keep apart");
+		require(m.speed() == 1 && std::string(SequencerModel::speedName(m.speed())) == "2x" && m.swing() == 58
+			&& m.accent() == 15 && m.tempo() == 2880, "the pattern's values");
+		const auto speed = m.speedEdit(5);
+		require(speed.kind == Kind::TempoMultiplier && speed.value == 3, "speed kept to the MD's four");
+		require(m.swingEdit(90).value == 80 && m.swingEdit(10).value == 50 && m.swingEdit(66).kind == Kind::Swing,
+			"swing kept to 50-80");
+		require(m.accentEdit(15).value == 127 && m.accentEdit(8).value == md::RamBridge::mdAccentValue(8)
+			&& m.accentEdit(8).kind == Kind::AccentAmount, "accent as the panel sets it");
+
+		// The machines: from the arrow after a track's name, every family, the track's own among them.
+		const auto arrow = m.machineArrow(2);
+		require(centreHit(m, arrow).kind == HitKind::Machine && centreHit(m, arrow).track == 2, "the machine arrow");
+		m.openMachines(2);
+		require(m.machinesTrack() == 2, "the machines open");
+		const auto cells = m.machineCells();
+		const auto own = std::find_if(cells.begin(), cells.end(), [&](const SequencerModel::MachineCell& _c)
+		{
+			return _c.id == m.machineId(2);
+		});
+		require(cells.size() > 100 && own != cells.end() && own->family + '-' + own->name == m.trackName(2),
+			"every machine, the track's own by its name");
+		require(m.machinesRect().right() <= g_width && m.machinesRect().bottom() <= g_height, "the machines fit");
+		const auto box = m.machinesRect();
+		const auto overlap = [](const SequencerModel::Rect& _a, const SequencerModel::Rect& _b)
+		{
+			return _a.x < _b.right() && _b.x < _a.right() && _a.y < _b.bottom() && _b.y < _a.bottom();
+		};
+		for(size_t i = 0; i < cells.size(); ++i)
+		{
+			require(box.contains(cells[i].rect.x, cells[i].rect.y) && box.contains(cells[i].rect.right() - 1,
+				cells[i].rect.bottom() - 1) && !cells[i].label.empty(), "each machine in the menu, named");
+			for(size_t j = i + 1; j < cells.size(); ++j)
+				require(!overlap(cells[i].rect, cells[j].rect) && cells[i].id != cells[j].id, "machines overlap");
+		}
+		const auto cellOf = [&](const int _id)
+		{
+			return *std::find_if(cells.begin(), cells.end(), [&](const SequencerModel::MachineCell& _c)
+			{
+				return _c.id == _id;
+			});
+		};
+		// The drums by instrument: the toms in a row, TRX before E12; a single one takes its slot.
+		const auto trxTom = cellOf(18);
+		const auto e12Low = cellOf(51);
+		const auto efmTom = cellOf(34);
+		require(trxTom.label == "Tom" && e12Low.label == "Low" && trxTom.rect.y == e12Low.rect.y
+			&& trxTom.rect.x < efmTom.rect.x && efmTom.rect.x < e12Low.rect.x && efmTom.rect.w > 2 * trxTom.rect.w,
+			"the toms by family");
+		require(cellOf(16).rect.y < trxTom.rect.y && cellOf(83).label == "Follower B", "the rows, the other machines");
+		require(std::none_of(cells.begin(), cells.end(), [](const SequencerModel::MachineCell& _c)
+		{
+			return _c.id == 29 || _c.id == 4 || _c.id == 8 || _c.id == 86;
+		}), "no machine 1.63 lacks");
+		const auto headings = m.machineHeadings();
+		require(std::count_if(headings.begin(), headings.end(), [](const SequencerModel::MachineHeading& _h)
+		{
+			return _h.column;
+		}) == 4 && std::any_of(headings.begin(), headings.end(), [](const SequencerModel::MachineHeading& _h)
+		{
+			return _h.text == "Percussion";
+		}), "the headings");
+		const auto hit = centreHit(m, cells[3].rect);
+		require(hit.kind == HitKind::MachineCell && hit.param == cells[3].id && hit.track == 2, "a machine's cell");
+		require(m.hitTest(2, 2).kind == HitKind::MenuOutside, "outside the machines");
+		m.openPatterns();
+		require(m.machinesTrack() < 0, "the patterns close the machines");
+
+		SequencerModel mm(md::MachineModel::Monomachine, g_width, g_height);
+		mm.setView(busyView());
+		require(mm.accentBox().w == 0 && mm.speeds() == 2 && mm.speedEdit(3).value == 1, "the MM: no accent, two speeds");
+		require(mm.swingBox().right() < mm.followButtonX(), "MM boxes keep apart");
+		mm.openMachines(0);
+		const auto mmCells = mm.machineCells();
+		require(mmCells.size() == 22 && mm.machinesRect().right() <= g_width
+			&& std::any_of(mmCells.begin(), mmCells.end(), [](const SequencerModel::MachineCell& _c)
+		{
+			return _c.id == 32 && _c.label == "Double draw" && _c.family == "DPRO" && _c.name == "DDRW";
+		}), "the MM's machines by their names");
+	}
+
 	void testMonomachine()
 	{
 		SequencerModel m(md::MachineModel::Monomachine, g_width, g_height);
@@ -616,7 +756,7 @@ namespace
 		m.toggleTrack(1, false);
 		require(m.noteLow(1) == 33 && m.noteHigh(1) == 45 && m.notesHeight(1) == 13 * SequencerModel::g_semitone,
 			"the notes lane's range");
-		require(m.laneTop(1, 0) == m.notesTop(1) + m.notesHeight(1) && m.notesTop(1) == m.rowTop(1) + m.rowHeight(),
+		require(m.laneTop(1, 0) == m.notesTop(1) + m.notesHeight(1) && m.notesTop(1) == m.rowTop(1) + m.rowHeight() + m.marksHeight(1),
 			"lanes under the notes");
 		require(m.trackBottom(1) - m.rowTop(1) >= m.rowHeight() + m.notesHeight(1), "the track holds its notes");
 		requireCells(m, "with a notes lane");
@@ -738,11 +878,14 @@ namespace
 		require(m.shownPattern() == 18 && m.following() && m.playStep() == 3 && m.playing(), "following B03");
 		require(m.followButton().empty(), "no way back while following");
 
-		const std::vector<SequencerModel::Rect> bar{m.launchButton(), m.patternButton(), m.lengthBox()};
+		const std::vector<SequencerModel::Rect> bar{m.launchButton(), m.patternButton(), m.lengthBox(), m.speedBox(),
+			m.swingBox(), m.accentBox()};
 		for(size_t i = 0; i < bar.size(); ++i)
 		{
 			const auto& r = bar[i];
-			require(r.x >= m.playButton().right() + 8.0f && r.right() <= 380.0f && r.y >= 0
+			if(r.w <= 0)
+				continue;	// the MM's accent
+			require(r.x >= m.playButton().right() + 8.0f && r.right() <= m.followButtonX() && r.y >= 0
 				&& r.bottom() <= SequencerModel::g_topBar, "pattern controls stay in the pattern area");
 			for(size_t j = i + 1; j < bar.size(); ++j)
 				require(!overlap(r, bar[j]), "pattern controls overlap");
@@ -757,7 +900,8 @@ namespace
 			&& m.wants(makeView(5, 16)), "showing A06");
 		require(m.playStep() == -1 && m.playing(), "no playhead on a pattern the machine does not play");
 		const auto follow = m.followButton();
-		require(!follow.empty() && follow.right() <= 380.0f && !overlap(follow, m.lengthBox()), "the way back");
+		require(!follow.empty() && follow.right() < m.tabsX() && !overlap(follow, m.lengthBox())
+			&& !overlap(follow, m.swingBox()) && !overlap(follow, m.accentBox()), "the way back");
 		hit = centreHit(m, follow);
 		require(hit.kind == HitKind::Follow && hit.pattern == 18, "follow hit");
 		m.setView(makeView(5, 16));
@@ -859,6 +1003,8 @@ int main()
 		testEdits();
 		testUndo();
 		testClipboard();
+		testMarksTravel();
+		testTopBarAndMachines();
 		testMonomachine();
 		testPatterns(md::MachineModel::Machinedrum);
 		testPatterns(md::MachineModel::Monomachine);

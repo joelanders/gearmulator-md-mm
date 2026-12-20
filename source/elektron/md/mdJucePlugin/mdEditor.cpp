@@ -403,6 +403,14 @@ namespace mdJucePlugin
 		{
 			m_controller.selectPattern(_pattern);
 		});
+		m_sequencerView->setSetTempo([this](const int _bpmTimes24)
+		{
+			m_controller.setTempo(_bpmTimes24);
+		});
+		m_sequencerView->setAssignMachine([this](const int _track, const int _machine)
+		{
+			m_controller.assignMachine(_track, _machine);
+		});
 		// A board opened again in the same session shows what it showed.
 		auto& processor = dynamic_cast<AudioPluginAudioProcessor&>(getProcessor());
 		m_boardTracksLoads = processor.boardTracksLoads();

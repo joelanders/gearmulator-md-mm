@@ -149,14 +149,22 @@ namespace
 			"trig and lock on step 1");
 		if(_model == md::MachineModel::Machinedrum)
 		{
-			// One page to three: the second stays empty, the third takes the first's steps.
+			// One page to three: with nothing on the pages added, each takes the first's steps, as the firmware does.
 			require(bridge.setLength(mem, 6, 40) == Result::Ok, "length 40");
 			require(mem.read8(base + 0x93) == 2 && mem.read8(base + l.length) == 40, "three pages, length 40");
 			md::RamPatternView view;
 			bridge.readPattern(mem, 6, view);
-			require(view.length == 40 && view.trigs[0] == (1ull | 1ull << 32), "step 1 copied to step 33 only");
-			require(view.rowCount == 1 && view.rows[0].values[32] == 33 && view.rows[0].values[16] == 0xff,
-				"step 1's lock copied to step 33 only");
+			require(view.length == 40 && view.trigs[0] == (1ull | 1ull << 16 | 1ull << 32),
+				"step 1 copied to steps 17 and 33");
+			require(view.rowCount == 1 && view.rows[0].values[16] == 33 && view.rows[0].values[32] == 33
+				&& view.rows[0].values[48] == 0xff, "step 1's lock copied to steps 17 and 33");
+			// A page with a trig on it, or after it, is left as it is.
+			initPattern(mem, l, 8, 16);
+			require(bridge.setTrig(mem, 8, 0, 0, true) == Result::Ok && bridge.setTrig(mem, 8, 3, 50, true) == Result::Ok,
+				"trigs on steps 1 and 51");
+			require(bridge.setLength(mem, 8, 64) == Result::Ok, "length 64");
+			bridge.readPattern(mem, 8, view);
+			require(view.trigs[0] == 1ull && view.trigs[3] == 1ull << 50, "a trig on step 51 blocks every copy");
 			// Shorter keeps the pages.
 			require(bridge.setLength(mem, 6, 12) == Result::Ok, "length 12");
 			require(mem.read8(base + 0x93) == 2 && mem.read8(base + l.length) == 12, "pages kept");
