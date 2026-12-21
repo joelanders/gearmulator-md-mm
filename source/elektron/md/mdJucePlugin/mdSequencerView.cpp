@@ -731,24 +731,72 @@ namespace mdJucePlugin
 			const auto nameColour = linked ? colour : rgb(nameHot ? g_bright : g_soft);
 			textAt(_g, m.trackName(t), 30.0f, cy + 4.3f, size, silent ? nameColour.withMultipliedAlpha(0.45f) : nameColour);
 
+			// Trig cells: grey, or in the track's colour while the track is selected, a selected trig brighter and
+			// outlined. A dot marks a lock. While the track's mark rows are hidden its accents, slides and swings
+			// show on the cells as they play: accent a bar along the top, slide one along the bottom that runs on
+			// to the next step (the locks slide to the next ones), swing a slanted stroke at the left (the step leans
+			// late). A mark that changes nothing is left off: accents at accent 0, swings at swing 50%.
+			const auto marksHidden = !m.showsPage(t, m.marksGroup());
+			const auto accents = m.accent() > 0;
+			const auto swings = m.swing() > 50;
 			for(int s = 0; s < steps; ++s)
 			{
 				if(!m.trig(t, s))
 					continue;
 				const auto r = rect(m.trigRect(t, s));
 				const auto picked = m.isPicked(t, s);
-				const auto lockedHere = m.locked(t, s);
 				const auto radius = std::min(3.0f, r.getWidth() / 2);
 				const auto dim = silent ? 0.4f : 1.0f;
 				if(linked)
-					_g.setColour(colour.withAlpha((picked ? 0.9f : lockedHere ? 0.6f : 0.38f) * dim));
+					_g.setColour(colour.withAlpha((picked ? 0.9f : 0.55f) * dim));
 				else
 					_g.setColour(rgb(g_grey, 0.32f * dim));
 				_g.fillRoundedRectangle(r, radius);
-				if(lockedHere && !linked && r.getWidth() > 12.0f)
+				// Marks in light ink, dark on a selected trig's bright fill.
+				const auto ink = linked && picked ? rgb(g_onText, 0.75f * dim) : rgb(0xe8eaed, 0.8f * dim);
+				_g.setColour(ink);
+				if(m.locked(t, s))
 				{
-					_g.setColour(rgb(0xe8eaed, 0.75f));
-					circle(_g, r.getRight() - 6.0f, yt + std::min(10.0f, rh / 2), 2.2f);
+					const auto dot = std::min(2.2f, r.getWidth() / 2 - 1.5f);
+					if(dot >= 1.0f)
+						circle(_g, r.getWidth() > 12.0f ? r.getRight() - 6.0f : r.getCentreX(), r.getCentreY(), dot);
+				}
+				if(marksHidden && r.getWidth() > 6.0f)
+				{
+					constexpr float bar = 2.0f;
+					constexpr float inset = 2.0f;
+					for(int k = 0; k < m.markRows(); ++k)
+					{
+						const auto flag = m.markFlag(k);
+						if(!m.mark(t, s, flag))
+							continue;
+						switch(flag)
+						{
+						case md::RamFlag::Accent:
+							if(accents)
+								_g.fillRect(r.getX() + inset, r.getY() + inset, r.getWidth() - 2 * inset, bar);
+							break;
+						case md::RamFlag::Slide:
+						{
+							const auto end = s + 1 < steps ? m.stepX(s + 1) + 1.0f : r.getRight() - inset;
+							_g.fillRect(r.getX() + inset, r.getBottom() - inset - bar, end - r.getX() - inset, bar);
+							break;
+						}
+						case md::RamFlag::Swing:
+						{
+							if(!swings)
+								break;
+							// Kept inside a narrow cell: the lean shrinks with the room.
+							const auto x = r.getX() + inset + 0.8f;
+							const auto lean = std::clamp(r.getWidth() - 2 * inset - 2.4f, 0.0f, 3.5f);
+							juce::Path p;
+							p.startNewSubPath(x, r.getBottom() - inset - 1.0f);
+							p.lineTo(x + lean, r.getY() + inset + 1.0f);
+							stroke(_g, p, 1.6f);
+							break;
+						}
+						}
+					}
 				}
 				if(picked)
 				{
@@ -802,11 +850,24 @@ namespace mdJucePlugin
 			const auto hot = has && hover.kind == HitKind::Page && hover.track == _track && hover.group == g;
 			_g.setColour(rgb(on ? 0x5a616b : some ? 0x3e434b : g_button, has ? 1.0f : 0.4f));
 			_g.fillRoundedRectangle(r, 1.5f);
-			if(has)
-				textAt(_g, g == m.marksGroup() ? std::string("M") : Model::pageLetter(groups[static_cast<size_t>(g)].name),
-					r.getCentreX(),
-					r.getBottom() - std::max(1.5f, (r.getHeight() - 6.0f) / 2), std::min(7.5f, r.getHeight()),
-					rgb(on ? g_white : hot ? g_bright : some ? g_label : g_faint), Align::Centre);
+			const auto ink = rgb(on ? g_white : hot ? g_bright : some ? g_label : g_faint);
+			if(has && g == m.marksGroup())
+			{
+				// The mark rows' toggle: the rows it shows in small, three steps of each, unlike the mute button's M.
+				_g.setColour(ink);
+				const auto rows = m.markRows();
+				constexpr float pitch = 2.2f;
+				constexpr float dot = 1.3f;
+				const auto x0 = r.getCentreX() - pitch - dot / 2;
+				const auto y0 = r.getCentreY() - pitch * static_cast<float>(rows - 1) / 2 - dot / 2;
+				for(int k = 0; k < rows; ++k)
+					for(int c = 0; c < 3; ++c)
+						_g.fillRect(x0 + pitch * static_cast<float>(c), y0 + pitch * static_cast<float>(k), dot, dot);
+			}
+			else if(has)
+				textAt(_g, Model::pageLetter(groups[static_cast<size_t>(g)].name), r.getCentreX(),
+					r.getBottom() - std::max(1.5f, (r.getHeight() - 6.0f) / 2), std::min(7.5f, r.getHeight()), ink,
+					Align::Centre);
 		}
 	}
 
