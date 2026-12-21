@@ -98,8 +98,14 @@ The trig blocks are at these record offsets: Amp 0x000, Filter 0x030, LFO 0x060,
 
 - A trig placed on the panel sets Amp, Filter, LFO and Note, and writes the step's note. TRIG SELECT
   cycles the type placed: full, then amp, filter or LFO alone, which write no note.
+- With TRIG SELECT on amp, filter or LFO, the trig key on a full trig clears only that block's bit;
+  Note and the note stay. FUNCTION + trig twice makes a trigless trig: the Note bit alone, note 0xff.
+  The board counts any of Amp, Filter, LFO and Note as a trig, and shows one without all three
+  hollow.
 - An off trig (FUNCTION + trig) ends the note before it, and is how the MM sets a note's length.
-- Holding a trig and pressing Right changes its note.
+- Holding a trig and pressing Right changes its note. On a trigless trig or a part placed alone it
+  gives the step a note, and nothing else changes: no Note bit is added to a part alone, and the
+  trigless trig stays trigless. `setNote()` does the same.
 - There is no scale byte. The panel shows the length rounded up to a page, and its scale field sets
   the length to a multiple of 16 without copying anything. The sequencer plays from working copies
   of the length in main RAM (`0x2bda39`, `0x2bda41`, `0x2bda49`, found by the pattern length work).

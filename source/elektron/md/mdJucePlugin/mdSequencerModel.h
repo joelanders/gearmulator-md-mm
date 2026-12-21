@@ -43,7 +43,7 @@ namespace mdJucePlugin
 		static constexpr float g_semitone = 6.0f;	// a note's height in the notes lane
 		static constexpr int g_noteSpan = 13;	// the notes lane shows at least this many notes
 		static constexpr int g_notes = -2;	// the param of an MM track's notes lane, as an item
-		static constexpr int g_marks = -3;	// the param of an open track's marks: accent (MD), slide and swing
+		static constexpr int g_marks = -3;	// the param of an open track's marks: see Mark
 		static constexpr float g_markRow = 13.0f;	// one mark's row
 		static constexpr float g_laneMargin = 3.0f;	// a lane's values keep this far from its edges
 		static constexpr int g_slidersPerRow = 4;
@@ -79,6 +79,20 @@ namespace mdJucePlugin
 			float right() const { return x + w; }
 		};
 
+		// The rows of an open track's marks. The MD's are accent, slide and swing, md::RamFlag's numbers. The MM's are
+		// the trig's own parts, which of the amp envelope, the filter envelope and the LFOs it starts (a trig placed
+		// with the trig keys starts all three), then slide and swing.
+		enum class Mark : uint8_t
+		{
+			Accent,
+			Slide,
+			Swing,
+			Amp,
+			Filter,
+			Lfo,
+			Count
+		};
+
 		enum class HitKind
 		{
 			None,
@@ -105,7 +119,7 @@ namespace mdJucePlugin
 			Length,		// the pattern's length: a drag sets it
 			PatternCell,	// in the patterns: a pattern's name, to show it
 			PatternLaunch,	// in the patterns: its triangle, to play it
-			Mark,		// a step in an open track's marks, in a mark's row (param: md::RamFlag)
+			Mark,		// a step in an open track's marks, in a mark's row (param: Mark)
 			MarkAll,	// MD: a mark's switch to the pattern-wide mask, which plays for every track
 			Speed,		// the pattern's speed: a click takes the next
 			Swing,		// its swing amount: a drag sets it
@@ -302,6 +316,7 @@ namespace mdJucePlugin
 
 		// Pattern content.
 		int steps() const;	// the pattern's length, 1 to 64
+		// On the MM a trig is any of its parts, or its note trig alone: a trigless trig.
 		bool trig(int _track, int _step) const;
 		bool locked(int _track, int _step) const;
 		bool hasLocks(int _track, int _param) const;
@@ -434,11 +449,13 @@ namespace mdJucePlugin
 			bool trig = false;
 			int note = -1;	// MM
 			std::vector<std::pair<uint8_t, uint8_t>> locks;	// parameter and value, by parameter
-			uint8_t marks = 0;	// bit by md::RamFlag: the track's own accent, slide and swing, trig or not
+			uint8_t marks = 0;	// bit by Mark: the track's own accent, slide and swing, trig or not; the MM trig's parts
+			bool noteTrig = false;	// MM: the step's note trig, which a full trig has and a trigless one keeps
 
 			bool operator==(const StepState& _o) const
 			{
-				return trig == _o.trig && note == _o.note && locks == _o.locks && marks == _o.marks;
+				return trig == _o.trig && note == _o.note && locks == _o.locks && marks == _o.marks
+					&& noteTrig == _o.noteTrig;
 			}
 		};
 		StepState stepState(int _track, int _step) const;
@@ -507,21 +524,26 @@ namespace mdJucePlugin
 		Rect pageToggleRect(int _track, int _group) const;	// -1: in the ruler's row
 		// The notes lane: the notes from noteLow() at its bottom to noteHigh() at its top, one g_semitone each.
 		float notesTop(int _track) const { return marksTop(_track) + marksHeight(_track); }
-		// Marks: under an open track's row, a row of steps for each of accent (MD), slide and swing. On the MD each
-		// plays from the track's own steps, or with its switch on from the pattern's, the same for every track.
-		// They show with the toggle after the page toggles, kept as a page past the last group.
+		// Marks: under an open track's row, a row of steps for each Mark the machine has: on the MD accent, slide and
+		// swing, on the MM amp, filter, LFO, slide and swing. On the MD each plays from the track's own steps, or with
+		// its switch on from the pattern's, the same for every track. They show with the toggle after the page
+		// toggles, kept as a page past the last group.
 		int marksGroup() const { return static_cast<int>(groups().size()); }
 		bool hasGroup(int _track, int _group) const { return _group == marksGroup() || !slots(_track, _group).empty(); }
-		int markRows() const { return hasNotes() ? 2 : 3; }
-		md::RamFlag markFlag(int _row) const { return static_cast<md::RamFlag>(hasNotes() ? _row + 1 : _row); }
+		int markRows() const { return hasNotes() ? 5 : 3; }
+		Mark markFlag(int _row) const;
 		float marksTop(int _track) const { return rowTop(_track) + m_rowHeight; }
 		float marksHeight(int _track) const;	// zero while closed
 		Rect markCell(int _track, int _row, int _step) const;
 		Rect markAllRect(int _track, int _row) const;	// MD: the switch, in the sliders' column
-		bool mark(int _track, int _step, md::RamFlag _flag) const;	// as it plays
-		bool markAll(md::RamFlag _flag) const;	// MD: the pattern's steps play for every track
-		md::RamEdit markEdit(int _track, int _step, md::RamFlag _flag, bool _on) const;	// the steps that play
-		md::RamEdit markAllEdit(md::RamFlag _flag, bool _on) const;
+		bool mark(int _track, int _step, Mark _mark) const;	// as it plays
+		bool markAll(Mark _mark) const;	// MD: the pattern's steps play for every track
+		// The steps that play. On the MM taking away the last part of a trig with no note trig takes the trig away,
+		// locks and all, so none are left on a step that has nothing.
+		md::RamEdit markEdit(int _track, int _step, Mark _mark, bool _on) const;
+		md::RamEdit markAllEdit(Mark _mark, bool _on) const;
+		// MM: a trig that starts only some of amp, filter and LFO, or none of them (a trigless trig).
+		bool partial(int _track, int _step) const;
 		float notesHeight(int _track) const;	// zero while closed, and on the MD
 		int noteLow(int _track) const;
 		int noteHigh(int _track) const;
@@ -544,7 +566,7 @@ namespace mdJucePlugin
 
 		// Edits for the bridge.
 		md::RamEdit trigEdit(int _track, int _step, bool _on) const;
-		// The step's note: a trig's, or a new trig's with it.
+		// The step's note: a trig's, which keeps its parts (a trigless one stays trigless), or a new trig's with it.
 		md::RamEdit noteEdit(int _track, int _step, int _note) const;
 		// A lock goes on a step with a trig only, as on the machine.
 		std::optional<md::RamEdit> lockEdit(int _track, int _step, int _param, int _value) const;
@@ -597,6 +619,7 @@ namespace mdJucePlugin
 		};
 		static constexpr size_t g_undoDepth = 100;
 		Restore restore(const Change& _change, bool _undo) const;
+		uint64_t mmBits(int _track, md::RamMmTrig _block) const;	// MM: a trig block of the pattern shown
 		struct Placed
 		{
 			int track = 0;

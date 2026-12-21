@@ -36,6 +36,38 @@ namespace mdJucePlugin
 		constexpr uint8_t g_defaultNote = 0x30;
 		constexpr uint8_t g_none = 0xff;
 
+		using Mark = SequencerModel::Mark;
+
+		constexpr uint8_t bitOf(const Mark _mark) { return static_cast<uint8_t>(1u << static_cast<int>(_mark)); }
+
+		// The MM trig's parts, as StepState's mark bits.
+		constexpr Mark g_partMarks[] = {Mark::Amp, Mark::Filter, Mark::Lfo};
+		constexpr uint8_t g_parts = bitOf(Mark::Amp) | bitOf(Mark::Filter) | bitOf(Mark::Lfo);
+
+		constexpr bool isPart(const Mark _mark) { return (bitOf(_mark) & g_parts) != 0; }
+
+		// The MM's trig block for a mark; it has no accent.
+		std::optional<md::RamMmTrig> mmBlock(const Mark _mark)
+		{
+			switch(_mark)
+			{
+			case Mark::Amp:		return md::RamMmTrig::Amp;
+			case Mark::Filter:	return md::RamMmTrig::Filter;
+			case Mark::Lfo:		return md::RamMmTrig::Lfo;
+			case Mark::Slide:	return md::RamMmTrig::Slide;
+			case Mark::Swing:	return md::RamMmTrig::Swing;
+			default:			return std::nullopt;
+			}
+		}
+
+		std::optional<Mark> mmMark(const uint8_t _block)
+		{
+			for(int f = 0; f < static_cast<int>(Mark::Count); ++f)
+				if(const auto b = mmBlock(static_cast<Mark>(f)); b && static_cast<uint8_t>(*b) == _block)
+					return static_cast<Mark>(f);
+			return std::nullopt;
+		}
+
 		template<typename T> bool contains(const std::vector<T>& _v, const T& _x)
 		{
 			return std::find(_v.begin(), _v.end(), _x) != _v.end();
@@ -218,7 +250,28 @@ namespace mdJucePlugin
 	{
 		if(_track < 0 || _track >= m_tracks || _step < 0 || _step >= 64)
 			return false;
+		if(hasNotes())
+		{
+			const auto any = mmBits(_track, md::RamMmTrig::Amp) | mmBits(_track, md::RamMmTrig::Filter)
+				| mmBits(_track, md::RamMmTrig::Lfo) | mmBits(_track, md::RamMmTrig::Note);
+			return (any >> _step & 1) != 0;
+		}
 		return (m_view.trigs[static_cast<size_t>(_track)] >> _step & 1) != 0;
+	}
+
+	uint64_t SequencerModel::mmBits(const int _track, const md::RamMmTrig _block) const
+	{
+		const auto t = static_cast<size_t>(_track);
+		if(_track < 0 || t >= m_view.mmTrigs[0].size() || _block >= md::RamMmTrig::Count)
+			return 0;
+		// The bridge reads the amp trigs as the pattern's trigs.
+		return _block == md::RamMmTrig::Amp ? m_view.trigs[t] : m_view.mmTrigs[static_cast<size_t>(_block)][t];
+	}
+
+	bool SequencerModel::partial(const int _track, const int _step) const
+	{
+		return hasNotes() && trig(_track, _step)
+			&& !(mark(_track, _step, Mark::Amp) && mark(_track, _step, Mark::Filter) && mark(_track, _step, Mark::Lfo));
 	}
 
 	bool SequencerModel::locked(const int _track, const int _step) const
@@ -1186,27 +1239,34 @@ namespace mdJucePlugin
 		return {sliderX() + g_sliderWidth - 24.0f, y + 1.0f, 24.0f, g_markRow - 2.0f};
 	}
 
-	bool SequencerModel::mark(const int _track, const int _step, const md::RamFlag _flag) const
+	SequencerModel::Mark SequencerModel::markFlag(const int _row) const
+	{
+		static constexpr Mark mm[] = {Mark::Amp, Mark::Filter, Mark::Lfo, Mark::Slide, Mark::Swing};
+		const auto row = std::clamp(_row, 0, markRows() - 1);
+		return hasNotes() ? mm[row] : static_cast<Mark>(row);
+	}
+
+	bool SequencerModel::mark(const int _track, const int _step, const Mark _mark) const
 	{
 		if(!hasView() || _step < 0 || _step >= 64 || _track < 0 || _track >= m_tracks)
 			return false;
 		const auto bit = 1ull << _step;
 		if(hasNotes())
 		{
-			const auto block = _flag == md::RamFlag::Slide ? md::RamMmTrig::Slide : md::RamMmTrig::Swing;
-			if(_flag == md::RamFlag::Accent)
-				return false;
-			return (m_view.mmTrigs[static_cast<size_t>(block)][static_cast<size_t>(_track)] & bit) != 0;
+			const auto block = mmBlock(_mark);
+			return block && (mmBits(_track, *block) & bit) != 0;
 		}
-		return (md::effectiveFlags(m_view, _flag, _track) & bit) != 0;
+		if(_mark > Mark::Swing)
+			return false;
+		return (md::effectiveFlags(m_view, static_cast<md::RamFlag>(_mark), _track) & bit) != 0;
 	}
 
-	bool SequencerModel::markAll(const md::RamFlag _flag) const
+	bool SequencerModel::markAll(const Mark _mark) const
 	{
-		return hasView() && !hasNotes() && (m_view.flagsAllOn >> static_cast<int>(_flag) & 1) != 0;
+		return hasView() && !hasNotes() && _mark <= Mark::Swing && (m_view.flagsAllOn >> static_cast<int>(_mark) & 1) != 0;
 	}
 
-	md::RamEdit SequencerModel::markEdit(const int _track, const int _step, const md::RamFlag _flag, const bool _on) const
+	md::RamEdit SequencerModel::markEdit(const int _track, const int _step, const Mark _mark, const bool _on) const
 	{
 		md::RamEdit e;
 		e.pattern = static_cast<uint8_t>(m_view.pattern);
@@ -1214,23 +1274,32 @@ namespace mdJucePlugin
 		e.on = _on;
 		if(hasNotes())
 		{
+			if(!_on && isPart(_mark) && _step >= 0 && _step < 64
+				&& (mmBits(_track, md::RamMmTrig::Note) >> _step & 1) == 0 && mark(_track, _step, _mark))
+			{
+				int parts = 0;
+				for(const auto p : g_partMarks)
+					parts += mark(_track, _step, p) ? 1 : 0;
+				if(parts == 1)
+					return trigEdit(_track, _step, false);
+			}
 			e.kind = md::RamEdit::Kind::MmTrig;
 			e.track = static_cast<uint8_t>(_track);
-			e.param = static_cast<uint8_t>(_flag == md::RamFlag::Slide ? md::RamMmTrig::Slide : md::RamMmTrig::Swing);
+			e.param = static_cast<uint8_t>(mmBlock(_mark).value_or(md::RamMmTrig::Slide));
 			return e;
 		}
 		e.kind = md::RamEdit::Kind::Flag;
-		e.param = static_cast<uint8_t>(_flag);
-		e.track = _track < 0 || markAll(_flag) ? md::RamEdit::g_allTracks : static_cast<uint8_t>(_track);
+		e.param = static_cast<uint8_t>(_mark);
+		e.track = _track < 0 || markAll(_mark) ? md::RamEdit::g_allTracks : static_cast<uint8_t>(_track);
 		return e;
 	}
 
-	md::RamEdit SequencerModel::markAllEdit(const md::RamFlag _flag, const bool _on) const
+	md::RamEdit SequencerModel::markAllEdit(const Mark _mark, const bool _on) const
 	{
 		md::RamEdit e;
 		e.kind = md::RamEdit::Kind::FlagAll;
 		e.pattern = static_cast<uint8_t>(m_view.pattern);
-		e.param = static_cast<uint8_t>(_flag);
+		e.param = static_cast<uint8_t>(_mark);
 		e.on = _on;
 		return e;
 	}
@@ -1649,25 +1718,27 @@ namespace mdJucePlugin
 			return s;
 		// Track -1: the MD's pattern-wide marks.
 		const auto bit = 1ull << _step;
-		for(int f = 0; f < 3; ++f)
+		for(int f = 0; f < static_cast<int>(Mark::Count); ++f)
 		{
-			const auto flag = static_cast<md::RamFlag>(f);
+			const auto mark = static_cast<Mark>(f);
 			bool on;
 			if(_track < 0)
-				on = (m_view.flagsAll[static_cast<size_t>(f)] & bit) != 0;
+				on = mark <= Mark::Swing && (m_view.flagsAll[static_cast<size_t>(f)] & bit) != 0;
 			else if(hasNotes())
-				on = flag != md::RamFlag::Accent && (m_view.mmTrigs[static_cast<size_t>(flag == md::RamFlag::Slide
-					? md::RamMmTrig::Slide : md::RamMmTrig::Swing)][static_cast<size_t>(_track)] & bit) != 0;
+				on = mmBlock(mark) && (mmBits(_track, *mmBlock(mark)) & bit) != 0;
 			else
-				on = (m_view.flags[static_cast<size_t>(f)][static_cast<size_t>(_track)] & bit) != 0;
+				on = mark <= Mark::Swing && (m_view.flags[static_cast<size_t>(f)][static_cast<size_t>(_track)] & bit) != 0;
 			if(on)
-				s.marks |= static_cast<uint8_t>(1 << f);
+				s.marks |= bitOf(mark);
 		}
 		if(_track < 0)
 			return s;
 		s.trig = trig(_track, _step);
 		if(s.trig && hasNotes())
+		{
 			s.note = note(_track, _step);
+			s.noteTrig = (mmBits(_track, md::RamMmTrig::Note) & bit) != 0;
+		}
 		for(int r = 0; r < m_view.rowCount; ++r)
 		{
 			const auto& row = m_view.rows[static_cast<size_t>(r)];
@@ -1682,11 +1753,9 @@ namespace mdJucePlugin
 	void SequencerModel::recordEdit(const md::RamEdit& _edit)
 	{
 		using Kind = md::RamEdit::Kind;
-		const auto mmMark = _edit.kind == Kind::MmTrig
-			&& (_edit.param == static_cast<uint8_t>(md::RamMmTrig::Slide)
-				|| _edit.param == static_cast<uint8_t>(md::RamMmTrig::Swing));
+		const auto mmMarkEdit = _edit.kind == Kind::MmTrig && mmMark(_edit.param).has_value();
 		if(!hasView() || _edit.pattern != m_view.pattern || (_edit.kind != Kind::Trig && _edit.kind != Kind::Lock
-			&& _edit.kind != Kind::Unlock && _edit.kind != Kind::Flag && !mmMark))
+			&& _edit.kind != Kind::Unlock && _edit.kind != Kind::Flag && _edit.kind != Kind::Note && !mmMarkEdit))
 			return;
 		if(!m_change)
 			m_change = Change{m_view.pattern, {}, {}};
@@ -1716,7 +1785,8 @@ namespace mdJucePlugin
 		case md::RamEdit::Kind::Trig:
 			if(!_edit.on)
 			{
-				const auto marks = after.marks;
+				// Slide and swing stay; the trig's parts go with it.
+				const auto marks = static_cast<uint8_t>(after.marks & ~g_parts);
 				after = {};
 				after.marks = marks;
 			}
@@ -1724,8 +1794,16 @@ namespace mdJucePlugin
 			{
 				after.trig = true;
 				if(hasNotes())
-					after.note = _edit.note;
+				{
+					after.note = _edit.note == g_none ? -1 : _edit.note;
+					after.noteTrig = true;
+					after.marks |= g_parts;
+				}
 			}
+			break;
+		case md::RamEdit::Kind::Note:
+			if(after.trig)
+				after.note = _edit.value;
 			break;
 		case md::RamEdit::Kind::Lock:
 			if(!after.trig)
@@ -1745,13 +1823,14 @@ namespace mdJucePlugin
 		case md::RamEdit::Kind::Flag:
 		case md::RamEdit::Kind::MmTrig:
 		{
-			auto f = static_cast<int>(_edit.param);
-			if(_edit.kind == md::RamEdit::Kind::MmTrig)
-				f = _edit.param == static_cast<uint8_t>(md::RamMmTrig::Slide) ? 1 : 2;
+			const auto mark = _edit.kind == md::RamEdit::Kind::MmTrig ? *mmMark(_edit.param) : static_cast<Mark>(_edit.param);
 			if(_edit.on)
-				after.marks |= static_cast<uint8_t>(1 << f);
+				after.marks |= bitOf(mark);
 			else
-				after.marks &= static_cast<uint8_t>(~(1 << f));
+				after.marks &= static_cast<uint8_t>(~bitOf(mark));
+			// A part alone is a trig; with none left, only a note trig keeps the step's.
+			if(hasNotes() && isPart(mark))
+				after.trig = after.noteTrig || (after.marks & g_parts) != 0;
 			break;
 		}
 		default:
@@ -1846,12 +1925,14 @@ namespace mdJucePlugin
 			edit.pattern = static_cast<uint8_t>(_change.pattern);
 			edit.track = static_cast<uint8_t>(c.track);
 			edit.step = static_cast<uint8_t>(c.step);
-			for(int f = 0; f < 3; ++f)
+			// Marks other than the trig's parts, which stay whatever happens to the trig.
+			for(int f = 0; f < static_cast<int>(Mark::Count); ++f)
 			{
-				const auto on = (to.marks >> f & 1) != 0;
-				if(((from.marks >> f & 1) != 0) == on)
+				const auto mark = static_cast<Mark>(f);
+				const auto on = (to.marks & bitOf(mark)) != 0;
+				if(isPart(mark) || ((from.marks & bitOf(mark)) != 0) == on)
 					continue;
-				auto m = markEdit(c.track, c.step, static_cast<md::RamFlag>(f), on);
+				auto m = markEdit(c.track, c.step, mark, on);
 				m.pattern = edit.pattern;
 				if(!hasNotes())
 					m.track = c.track < 0 ? md::RamEdit::g_allTracks : static_cast<uint8_t>(c.track);
@@ -1859,22 +1940,57 @@ namespace mdJucePlugin
 			}
 			if(c.track < 0)
 				continue;
+			const auto sendTrig = [&](const bool _on, const int _note)
+			{
+				edit.kind = md::RamEdit::Kind::Trig;
+				edit.on = _on;
+				edit.note = static_cast<uint8_t>(_note >= 0 ? _note : hasNotes() ? g_none : g_defaultNote);
+				out.edits.push_back(edit);
+			};
 			if(!to.trig)
 			{
 				if(from.trig)
-				{
-					edit.kind = md::RamEdit::Kind::Trig;
-					edit.on = false;
-					out.edits.push_back(edit);
-				}
+					sendTrig(false, -1);
 				continue;
 			}
-			if(!from.trig || from.note != to.note)
+			// What the step holds as the edits go: whether from's locks are still there, the trig's parts and its note.
+			// A note edit sets a note but cannot take one away; a trig set or taken away does that.
+			auto kept = from.trig;
+			auto parts = static_cast<uint8_t>(from.marks & g_parts);
+			auto note = from.trig ? from.note : -1;
+			// On the MM parts placed alone have no note trig: one that has goes first, as does a note to take away.
+			const auto partsAlone = hasNotes() && !to.noteTrig;
+			if(partsAlone && from.trig && (from.noteTrig || (to.note < 0 && note >= 0)))
 			{
-				edit.kind = md::RamEdit::Kind::Trig;
-				edit.on = true;
-				edit.note = static_cast<uint8_t>(to.note >= 0 ? to.note : g_defaultNote);
-				out.edits.push_back(edit);
+				sendTrig(false, -1);
+				kept = false;
+				parts = 0;
+				note = -1;
+			}
+			if(!partsAlone && (!kept || (hasNotes() && (!from.noteTrig || (to.note < 0 && note >= 0)))))
+			{
+				sendTrig(true, to.note);
+				parts = g_parts;
+				note = to.note;
+			}
+			if(hasNotes())
+			{
+				for(const auto p : g_partMarks)
+				{
+					const auto on = (to.marks & bitOf(p)) != 0;
+					if(((parts & bitOf(p)) != 0) == on)
+						continue;
+					edit.kind = md::RamEdit::Kind::MmTrig;
+					edit.param = static_cast<uint8_t>(*mmBlock(p));
+					edit.on = on;
+					out.edits.push_back(edit);
+				}
+				if(to.note >= 0 && note != to.note)
+				{
+					edit.kind = md::RamEdit::Kind::Note;
+					edit.value = static_cast<uint8_t>(to.note);
+					out.edits.push_back(edit);
+				}
 			}
 			const auto value = [](const StepState& _s, const uint8_t _param) -> int
 			{
@@ -1885,14 +2001,14 @@ namespace mdJucePlugin
 			};
 			for(const auto& l : to.locks)
 			{
-				if(from.trig && value(from, l.first) == l.second)
+				if(kept && value(from, l.first) == l.second)
 					continue;
 				edit.kind = md::RamEdit::Kind::Lock;
 				edit.param = l.first;
 				edit.value = l.second;
 				out.edits.push_back(edit);
 			}
-			if(!from.trig)
+			if(!kept)
 				continue;
 			for(const auto& l : from.locks)
 			{
@@ -2545,6 +2661,18 @@ namespace mdJucePlugin
 
 	md::RamEdit SequencerModel::noteEdit(const int _track, const int _step, const int _note) const
 	{
+		if(hasNotes() && trig(_track, _step))
+		{
+			// Only the note, as holding the trig and pressing Right does: a trig that starts some of its envelopes,
+			// or none, keeps to them.
+			md::RamEdit edit;
+			edit.kind = md::RamEdit::Kind::Note;
+			edit.pattern = static_cast<uint8_t>(std::max(0, m_view.pattern));
+			edit.track = static_cast<uint8_t>(_track);
+			edit.step = static_cast<uint8_t>(_step);
+			edit.value = static_cast<uint8_t>(std::clamp(_note, 0, 127));
+			return edit;
+		}
 		auto edit = trigEdit(_track, _step, true);
 		edit.note = static_cast<uint8_t>(std::clamp(_note, 0, 127));
 		return edit;

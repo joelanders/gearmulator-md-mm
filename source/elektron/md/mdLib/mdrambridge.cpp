@@ -669,7 +669,13 @@ namespace md
 			return RamEditResult::OutOfRange;
 		const auto addr = record(_pattern) + m_layout.notes + static_cast<uint32_t>(_track * 64 + _step);
 		if(_mem.read8(addr) == g_unlocked)
-			return RamEditResult::NoChange;
+		{
+			uint64_t trigs = 0;
+			for(const auto block : {RamMmTrig::Amp, RamMmTrig::Filter, RamMmTrig::Lfo, RamMmTrig::Note})
+				trigs |= read64(_mem, mmBlock(_pattern, block, _track), 0);
+			if((trigs >> _step & 1) == 0)
+				return RamEditResult::NoChange;
+		}
 		return result(put8(_mem, addr, _note));
 	}
 

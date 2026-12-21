@@ -12,6 +12,7 @@ namespace
 	using mdJucePlugin::SequencerModel;
 	using HitKind = SequencerModel::HitKind;
 	using Trig = SequencerModel::Trig;
+	using Mark = SequencerModel::Mark;
 
 	constexpr float g_width = 1100.0f;
 	constexpr float g_height = 570.0f;
@@ -32,6 +33,22 @@ namespace
 		for(auto& params : view.kit.params)
 			params.fill(64);
 		return view;
+	}
+
+	// MM trig blocks: the amp trigs are the pattern's trigs.
+	void mmBit(md::RamPatternView& _view, const md::RamMmTrig _block, const int _track, const int _step)
+	{
+		const auto t = static_cast<size_t>(_track);
+		auto& bits = _block == md::RamMmTrig::Amp ? _view.trigs[t] : _view.mmTrigs[static_cast<size_t>(_block)][t];
+		bits |= 1ull << _step;
+	}
+
+	// An MM trig as the trig keys place it: all three parts and the note trig, with its note.
+	void mmTrig(md::RamPatternView& _view, const int _track, const int _step, const uint8_t _note)
+	{
+		for(const auto b : {md::RamMmTrig::Amp, md::RamMmTrig::Filter, md::RamMmTrig::Lfo, md::RamMmTrig::Note})
+			mmBit(_view, b, _track, _step);
+		_view.notes[static_cast<size_t>(_track)][static_cast<size_t>(_step)] = _note;
 	}
 
 	void addRow(md::RamPatternView& _view, const uint8_t _track, const uint8_t _param)
@@ -214,7 +231,7 @@ namespace
 		require(m.marksHeight(0) == 3 * SequencerModel::g_markRow && m.pages(0).size() == 1 && m.marksHeight(1) == 0,
 			"the marks toggle shows the open track's marks, with no page of its own");
 		require(m.hitTest(m.markCell(0, 1, 5).x + 2, m.markCell(0, 1, 5).y + 2) == SequencerModel::Hit{
-			HitKind::Mark, 0, 5, static_cast<int>(md::RamFlag::Slide)}, "a mark's step");
+			HitKind::Mark, 0, 5, static_cast<int>(Mark::Slide)}, "a mark's step");
 		require(m.hitTest(m.markAllRect(0, 2).x + 2, m.markAllRect(0, 2).y + 2).kind == HitKind::MarkAll,
 			"swing's switch to the pattern's steps");
 		require(m.rowTop(1) == m.rowTop(0) + std::max(2 * m.rowHeight() + m.marksHeight(0), m.pagesHeight(0)),
@@ -518,15 +535,14 @@ namespace
 		// On the MM a moved note goes back to its note.
 		SequencerModel mm(md::MachineModel::Monomachine, g_width, g_height);
 		auto view = makeView(0, 16);
-		view.trigs[1] = 1ull << 2;
-		view.notes[1][2] = 0x24;
+		mmTrig(view, 1, 2, 0x24);
 		mm.setView(view);
 		mm.recordEdit(mm.noteEdit(1, 2, 0x25));
 		mm.recordEdit(mm.noteEdit(1, 2, 0x26));
 		mm.endChange();
 		const auto note = mm.undo();
-		require(note.edits.size() == 1 && note.edits[0].kind == Kind::Trig && note.edits[0].on && note.edits[0].note == 0x24,
-			"a note goes back");
+		require(note.edits.size() == 1 && note.edits[0].kind == Kind::Note && note.edits[0].value == 0x24,
+			"a note goes back, the note alone");
 		mm.recordEdit(mm.noteEdit(1, 7, 0x30));
 		mm.endChange();
 		const auto added = mm.undo();
@@ -605,7 +621,7 @@ namespace
 		auto view = busyView();
 		view.flags[static_cast<size_t>(md::RamFlag::Accent)][0] |= 1ull << 4;
 		m.setView(view);
-		require(m.mark(0, 4, md::RamFlag::Accent) && !m.mark(0, 8, md::RamFlag::Accent), "the track's own accent");
+		require(m.mark(0, 4, Mark::Accent) && !m.mark(0, 8, Mark::Accent), "the track's own accent");
 
 		// A pasted trig takes its accent along; a moved one leaves none behind.
 		m.clickCell(0, 4, false, false);
@@ -626,7 +642,7 @@ namespace
 		require(moved && has(*moved, 0, 5, true) && has(*moved, 0, 4, false), "the move carries the accent");
 
 		// Undo of a mark set by hand takes it away again.
-		m.recordEdit(m.markEdit(1, 9, md::RamFlag::Accent, true));
+		m.recordEdit(m.markEdit(1, 9, Mark::Accent, true));
 		m.endChange();
 		const auto undo = m.undo();
 		require(has(undo.edits, 1, 9, false), "undo takes the mark away");
@@ -731,9 +747,8 @@ namespace
 	{
 		SequencerModel m(md::MachineModel::Monomachine, g_width, g_height);
 		auto view = makeView(0, 16);
-		view.trigs[1] = 1ull << 2 | 1ull << 10;
-		view.notes[1][2] = 0x24;
-		view.notes[1][10] = 0x2b;
+		mmTrig(view, 1, 2, 0x24);
+		mmTrig(view, 1, 10, 0x2b);
 		view.kit.machines[0] = 4;	// SWAVE-SAW: no knob D
 		m.setView(view);
 
@@ -767,8 +782,9 @@ namespace
 		require(nh.kind == HitKind::Note && nh.track == 1 && nh.step == 10 && nh.param == 0x2b, "note hit");
 		const auto off = m.hitTest(m.stepX(4) + 2, m.noteY(1, 40) + 2);
 		require(off.kind == HitKind::Note && off.step == 4 && off.param == 40, "a hit off the notes");
-		require(m.noteEdit(1, 10, 0x30).note == 0x30 && m.noteEdit(1, 10, 0x30).on && m.noteEdit(1, 4, 200).note == 127,
-			"note edits");
+		require(m.noteEdit(1, 10, 0x30).kind == md::RamEdit::Kind::Note && m.noteEdit(1, 10, 0x30).value == 0x30
+			&& m.noteEdit(1, 4, 200).kind == md::RamEdit::Kind::Trig && m.noteEdit(1, 4, 200).on
+			&& m.noteEdit(1, 4, 200).note == 127, "note edits: a trig's note alone, or a new trig with it");
 		m.sweep({m.stepX(1), m.noteY(1, 0x24) + 1, m.stepX(12), m.noteY(1, 0x24) + 3}, {}, false);
 		require(m.picked() == std::vector<SequencerModel::Trig>{{1, 2}}, "a sweep in the notes lane takes its notes");
 		m.endSweep();
@@ -781,6 +797,107 @@ namespace
 		const auto r = m.menuRect();
 		require(m.menuColumns().size() == 7 && r.x >= 0 && r.bottom() <= m.height(), "MM menu");
 		require(m.valueText(14, 0) == "\xe2\x88\x92" "64", "amp pan is bipolar");
+	}
+
+	// The MM trig's parts: which of amp, filter and LFO it starts, each a row of the marks, before slide and swing.
+	void testMmParts()
+	{
+		using Kind = md::RamEdit::Kind;
+		SequencerModel m(md::MachineModel::Monomachine, g_width, g_height);
+		auto view = makeView(0, 16);
+		mmTrig(view, 1, 2, 0x24);	// a full trig
+		mmBit(view, md::RamMmTrig::Filter, 1, 5);	// filter alone, as trig select places it
+		mmBit(view, md::RamMmTrig::Note, 1, 7);	// trigless: the note trig alone, no note
+		mmTrig(view, 1, 9, 0x30);	// a full trig with its amp taken away
+		view.trigs[1] &= ~(1ull << 9);
+		addRow(view, 1, 20);
+		view.rows[0].values[9] = 50;
+		view.rowCount = 1;
+		m.setView(view);
+
+		require(m.markRows() == 5 && m.markFlag(0) == Mark::Amp && m.markFlag(1) == Mark::Filter
+			&& m.markFlag(2) == Mark::Lfo && m.markFlag(3) == Mark::Slide && m.markFlag(4) == Mark::Swing,
+			"the MM's mark rows: amp, filter, LFO, slide, swing");
+		require(m.trig(1, 2) && m.trig(1, 5) && m.trig(1, 7) && m.trig(1, 9) && !m.trig(1, 3),
+			"a trig is any of its parts, or its note trig alone");
+		require(!m.partial(1, 2) && m.partial(1, 5) && m.partial(1, 7) && m.partial(1, 9), "partial trigs");
+		require(m.mark(1, 5, Mark::Filter) && !m.mark(1, 5, Mark::Amp) && m.mark(1, 9, Mark::Lfo)
+			&& !m.mark(1, 9, Mark::Amp) && !m.mark(1, 2, Mark::Accent), "the parts as marks");
+		m.toggleTrack(1, false);
+		m.togglePage(1, m.marksGroup());
+		require(m.marksHeight(1) == 5 * SequencerModel::g_markRow, "five rows");
+		require(centreHit(m, m.markCell(1, 1, 5)) == SequencerModel::Hit{HitKind::Mark, 1, 5, static_cast<int>(Mark::Filter)},
+			"filter's row");
+		require(m.markAllRect(1, 0).w == 0, "no switch to the pattern's steps on the MM");
+
+		const auto is = [](const md::RamEdit& _e, const Kind _kind, const int _step, const bool _on, const int _param = -1)
+		{
+			return _e.kind == _kind && _e.track == 1 && _e.step == _step && _e.on == _on
+				&& (_param < 0 || _e.param == _param);
+		};
+		constexpr int amp = static_cast<int>(md::RamMmTrig::Amp);
+		constexpr int filter = static_cast<int>(md::RamMmTrig::Filter);
+		constexpr int lfo = static_cast<int>(md::RamMmTrig::Lfo);
+		require(is(m.markEdit(1, 3, Mark::Amp, true), Kind::MmTrig, 3, true, amp), "a part placed alone");
+		require(is(m.markEdit(1, 9, Mark::Filter, false), Kind::MmTrig, 9, false, filter),
+			"a part taken away; the note trig keeps the trig");
+		require(is(m.markEdit(1, 5, Mark::Filter, false), Kind::Trig, 5, false),
+			"the last part of a trig without a note trig takes the trig, and its locks");
+		require(m.noteEdit(1, 9, 0x31).kind == Kind::Note, "a note changed alone keeps the parts");
+		require(m.noteEdit(1, 7, 0x2a).kind == Kind::Note && m.noteEdit(1, 7, 0x2a).value == 0x2a
+			&& m.noteEdit(1, 5, 0x2a).kind == Kind::Note, "a trigless trig, and filter alone, take a note and stay as they are");
+
+		// Undo puts the parts back as they were.
+		m.recordEdit(m.markEdit(1, 2, Mark::Amp, false));
+		m.endChange();
+		auto undo = m.undo().edits;
+		require(undo.size() == 1 && is(undo[0], Kind::MmTrig, 2, true, amp), "undo of a part");
+		m.recordEdit(m.trigEdit(1, 9, false));
+		m.endChange();
+		undo = m.undo().edits;
+		require(undo.size() == 3 && is(undo[0], Kind::Trig, 9, true) && undo[0].note == 0x30
+			&& is(undo[1], Kind::MmTrig, 9, false, amp) && undo[2].kind == Kind::Lock && undo[2].value == 50,
+			"undo of a trig without its amp: the trig, its amp taken away, its lock");
+		m.recordEdit(m.trigEdit(1, 5, false));
+		m.endChange();
+		undo = m.undo().edits;
+		require(undo.size() == 1 && is(undo[0], Kind::MmTrig, 5, true, filter), "undo of filter alone");
+		m.recordEdit(m.trigEdit(1, 7, false));
+		m.endChange();
+		undo = m.undo().edits;
+		require(undo.size() == 4 && is(undo[0], Kind::Trig, 7, true) && undo[0].note == 0xff
+			&& is(undo[1], Kind::MmTrig, 7, false, amp) && is(undo[2], Kind::MmTrig, 7, false, filter)
+			&& is(undo[3], Kind::MmTrig, 7, false, lfo), "undo of a trigless trig: the note trig alone, no note");
+		m.recordEdit(m.markEdit(1, 3, Mark::Lfo, true));
+		m.endChange();
+		undo = m.undo().edits;
+		require(undo.size() == 1 && is(undo[0], Kind::Trig, 3, false), "undo of a part placed alone");
+
+		// A note given to a trigless trig: undo takes it away again with the trig, put back without a note; redo
+		// gives it the note alone.
+		m.recordEdit(m.noteEdit(1, 7, 0x2a));
+		m.endChange();
+		undo = m.undo().edits;
+		require(undo.size() == 4 && is(undo[0], Kind::Trig, 7, true) && undo[0].note == 0xff
+			&& is(undo[3], Kind::MmTrig, 7, false, lfo), "undo of a trigless trig's note");
+		auto redo = m.redo().edits;
+		require(redo.size() == 1 && redo[0].kind == Kind::Note && redo[0].step == 7 && redo[0].value == 0x2a,
+			"redo of a trigless trig's note");
+		// And to filter alone: the trig goes, and filter comes back without the note.
+		m.recordEdit(m.noteEdit(1, 5, 0x2b));
+		m.endChange();
+		undo = m.undo().edits;
+		require(undo.size() == 2 && is(undo[0], Kind::Trig, 5, false) && is(undo[1], Kind::MmTrig, 5, true, filter),
+			"undo of filter alone's note");
+		redo = m.redo().edits;
+		require(redo.size() == 1 && redo[0].kind == Kind::Note && redo[0].value == 0x2b, "redo of filter alone's note");
+
+		// A paste keeps the parts.
+		m.clickCell(1, 5, false, false);
+		require(m.copySelection(), "copy filter alone");
+		m.clickCell(1, 12, false, false);
+		const auto pasted = m.pasteEdits();
+		require(pasted && pasted->size() == 1 && is((*pasted)[0], Kind::MmTrig, 12, true, filter), "paste filter alone");
 	}
 }
 
@@ -1006,6 +1123,7 @@ int main()
 		testMarksTravel();
 		testTopBarAndMachines();
 		testMonomachine();
+		testMmParts();
 		testPatterns(md::MachineModel::Machinedrum);
 		testPatterns(md::MachineModel::Monomachine);
 		std::cout << "mdSequencerModelTest: PASS\n";

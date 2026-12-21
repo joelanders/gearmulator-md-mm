@@ -332,6 +332,23 @@ namespace
 			require(bridge.setNote(mem, p, 3, 8, 0x40) == Result::Ok && mem.read8(base + l.notes + 3 * 64 + 8) == 0x40,
 				"MM note");
 			require(bridge.setNote(mem, p, 3, 8, 128) == Result::OutOfRange, "MM note 128");
+			// A trigless trig, the note trig alone, and filter alone take a note too; nothing else changes.
+			require(bridge.setMmTrig(mem, p, 3, 10, md::RamMmTrig::Note, true) == Result::Ok
+				&& bridge.setMmTrig(mem, p, 3, 12, md::RamMmTrig::Filter, true) == Result::Ok, "MM trigless and filter");
+			const auto triglessBefore = bridge.readPatternBytes(mem, p);
+			require(bridge.setNote(mem, p, 3, 10, 0x30) == Result::Ok && bridge.setNote(mem, p, 3, 12, 0x31) == Result::Ok,
+				"MM note on trigless and filter trigs");
+			const auto triglessAfter = bridge.readPatternBytes(mem, p);
+			int changed = 0;
+			for(size_t i = 0; i < triglessBefore.size(); ++i)
+				changed += triglessBefore[i] != triglessAfter[i] ? 1 : 0;
+			require(changed == 2 && mem.read8(base + l.notes + 3 * 64 + 10) == 0x30
+				&& mem.read8(base + l.notes + 3 * 64 + 12) == 0x31, "only the two notes change");
+			require(bridge.setMmTrig(mem, p, 3, 10, md::RamMmTrig::Note, false) == Result::Ok
+				&& bridge.setMmTrig(mem, p, 3, 12, md::RamMmTrig::Filter, false) == Result::Ok
+				&& bridge.setNote(mem, p, 3, 10, 0xff) == Result::OutOfRange, "MM trigless and filter cleared");
+			mem.write8(base + l.notes + 3 * 64 + 10, 0xff);
+			mem.write8(base + l.notes + 3 * 64 + 12, 0xff);
 
 			bridge.readPattern(mem, p, view);
 			require(view.flags[1][2] == bits({5}) && view.flags[2][5] == bits({63}), "MM flags read back");

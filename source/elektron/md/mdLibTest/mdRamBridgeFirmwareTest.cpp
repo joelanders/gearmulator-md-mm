@@ -1174,6 +1174,63 @@ namespace
 			<< static_cast<int>(note) << ": identical bytes\n";
 	}
 
+	// A trigless trig (FUNCTION + trig twice) and a filter trig alone (trig select on filter), each given a note by
+	// holding its trig and pressing Right; then the same through the bridge: identical bytes. The note changes and
+	// nothing else: the trigless trig keeps the note trig alone, filter gets none.
+	void testMmTriglessPanel(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		using Kind = md::RamEdit::Kind;
+		const auto original = bridge.readPatternBytes(mem, 0);
+		clearPattern(_m);
+		bridge.setScale(mem, 0, 0);
+		_m.press(PanelControl::Play);
+		_m.untilStep(1);
+		_m.press(PanelControl::Stop);
+		_m.press(PanelControl::Record);
+		_m.press(PanelControl::Track1);
+		_m.press(PanelControl::Trigger1);	// a full trig before them
+		_m.seconds(0.2);
+		const auto start = bridge.readPatternBytes(mem, 0);
+		_m.hold(PanelControl::Function); _m.press(PanelControl::Trigger5); _m.press(PanelControl::Trigger5); _m.release();
+		_m.press(PanelControl::TrigSelect);
+		_m.press(PanelControl::TrigSelect);	// filter trigs only
+		_m.press(PanelControl::Trigger9);
+		_m.press(PanelControl::TrigSelect);
+		_m.press(PanelControl::TrigSelect);	// back to full trigs
+		_m.hold(PanelControl::Trigger5); _m.press(PanelControl::Right); _m.release();
+		_m.hold(PanelControl::Trigger9); _m.press(PanelControl::Right); _m.release();
+		_m.press(PanelControl::Record);
+		_m.seconds(0.3);
+		const auto panel = bridge.readPatternBytes(mem, 0);
+		static md::RamPatternView view;
+		bridge.readPattern(mem, 0, view);
+		const auto bit = [&](const md::RamMmTrig _block, const int _step)
+		{
+			return (view.mmTrigs[static_cast<size_t>(_block)][0] >> _step & 1) != 0;
+		};
+		const auto n5 = view.notes[0][4];
+		const auto n9 = view.notes[0][8];
+		require(n5 != 0xff && n9 != 0xff, "holding the trig and pressing Right gave no note");
+		require(bit(md::RamMmTrig::Note, 4) && !bit(md::RamMmTrig::Amp, 4) && !bit(md::RamMmTrig::Filter, 4)
+			&& !bit(md::RamMmTrig::Lfo, 4) && !bit(md::RamMmTrig::Off, 4), "step 5 is not a trigless trig");
+		require(bit(md::RamMmTrig::Filter, 8) && !bit(md::RamMmTrig::Note, 8) && !bit(md::RamMmTrig::Amp, 8),
+			"step 9 is not filter alone");
+
+		bridge.writePatternBytes(mem, 0, start);
+		submitAll(_m, {
+			fieldEdit(Kind::MmTrig, 0, 4, static_cast<int>(md::RamMmTrig::Note), 0),
+			fieldEdit(Kind::MmTrig, 0, 8, static_cast<int>(md::RamMmTrig::Filter), 0),
+			fieldEdit(Kind::Note, 0, 4, 0, n5),
+			fieldEdit(Kind::Note, 0, 8, 0, n9)});
+		const auto viaBridge = bridge.readPatternBytes(mem, 0);
+		require(viaBridge == panel, "trigless and filter notes differ from the panel's:" + firstDiffs(panel, viaBridge));
+		bridge.writePatternBytes(mem, 0, original);
+		std::cout << "  trigless trig and filter alone given notes " << static_cast<int>(n5) << " and "
+			<< static_cast<int>(n9) << ": identical bytes\n";
+	}
+
 	// Track 1 alone with trigs on steps 5 and 9, step 9 accented at full amount: step 9 plays louder.
 	void testMdAccentAudio(Machine& _m)
 	{
@@ -1483,6 +1540,7 @@ namespace
 		else
 		{
 			testMmPanel(_m);
+			testMmTriglessPanel(_m);
 			testMmOffAudio(_m);
 		}
 		testSwingAudio(_m);

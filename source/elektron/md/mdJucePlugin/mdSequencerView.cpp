@@ -735,7 +735,8 @@ namespace mdJucePlugin
 			// outlined. A dot marks a lock. While the track's mark rows are hidden its accents, slides and swings
 			// show on the cells as they play: accent a bar along the top, slide one along the bottom that runs on
 			// to the next step (the locks slide to the next ones), swing a slanted stroke at the left (the step leans
-			// late). A mark that changes nothing is left off: accents at accent 0, swings at swing 50%.
+			// late). A mark that changes nothing is left off: accents at accent 0, swings at swing 50%. On the MM a
+			// trig that starts only some of amp, filter and LFO, or none, is hollow; its rows show which.
 			const auto marksHidden = !m.showsPage(t, m.marksGroup());
 			const auto accents = m.accent() > 0;
 			const auto swings = m.swing() > 50;
@@ -745,15 +746,24 @@ namespace mdJucePlugin
 					continue;
 				const auto r = rect(m.trigRect(t, s));
 				const auto picked = m.isPicked(t, s);
+				const auto partial = m.partial(t, s);
 				const auto radius = std::min(3.0f, r.getWidth() / 2);
 				const auto dim = silent ? 0.4f : 1.0f;
-				if(linked)
-					_g.setColour(colour.withAlpha((picked ? 0.9f : 0.55f) * dim));
+				const auto fill = linked ? colour.withAlpha((picked ? 0.9f : 0.55f) * dim) : rgb(g_grey, 0.32f * dim);
+				if(partial)
+				{
+					_g.setColour(fill.withMultipliedAlpha(picked ? 0.4f : 0.25f));
+					_g.fillRoundedRectangle(r, radius);
+					_g.setColour(linked ? fill : rgb(g_grey, 0.6f * dim));
+					_g.drawRoundedRectangle(r.reduced(0.6f), radius, 1.2f);
+				}
 				else
-					_g.setColour(rgb(g_grey, 0.32f * dim));
-				_g.fillRoundedRectangle(r, radius);
+				{
+					_g.setColour(fill);
+					_g.fillRoundedRectangle(r, radius);
+				}
 				// Marks in light ink, dark on a selected trig's bright fill.
-				const auto ink = linked && picked ? rgb(g_onText, 0.75f * dim) : rgb(0xe8eaed, 0.8f * dim);
+				const auto ink = linked && picked && !partial ? rgb(g_onText, 0.75f * dim) : rgb(0xe8eaed, 0.8f * dim);
 				_g.setColour(ink);
 				if(m.locked(t, s))
 				{
@@ -772,17 +782,17 @@ namespace mdJucePlugin
 							continue;
 						switch(flag)
 						{
-						case md::RamFlag::Accent:
+						case Model::Mark::Accent:
 							if(accents)
 								_g.fillRect(r.getX() + inset, r.getY() + inset, r.getWidth() - 2 * inset, bar);
 							break;
-						case md::RamFlag::Slide:
+						case Model::Mark::Slide:
 						{
 							const auto end = s + 1 < steps ? m.stepX(s + 1) + 1.0f : r.getRight() - inset;
 							_g.fillRect(r.getX() + inset, r.getBottom() - inset - bar, end - r.getX() - inset, bar);
 							break;
 						}
-						case md::RamFlag::Swing:
+						case Model::Mark::Swing:
 						{
 							if(!swings)
 								break;
@@ -795,6 +805,8 @@ namespace mdJucePlugin
 							stroke(_g, p, 1.6f);
 							break;
 						}
+						default:	// the MM trig's parts: the cell is hollow without all three
+							break;
 						}
 					}
 				}
@@ -856,7 +868,7 @@ namespace mdJucePlugin
 				// The mark rows' toggle: the rows it shows in small, three steps of each, unlike the mute button's M.
 				_g.setColour(ink);
 				const auto rows = m.markRows();
-				constexpr float pitch = 2.2f;
+				const auto pitch = std::min(2.2f, 7.2f / static_cast<float>(rows - 1));
 				constexpr float dot = 1.3f;
 				const auto x0 = r.getCentreX() - pitch - dot / 2;
 				const auto y0 = r.getCentreY() - pitch * static_cast<float>(rows - 1) / 2 - dot / 2;
@@ -952,7 +964,7 @@ namespace mdJucePlugin
 		// grey, the pattern's steps that play for every track.
 		const auto& m = m_model;
 		const auto& hover = m.hover();
-		static const char* const names[] = {"Accent", "Slide", "Swing"};
+		static const char* const names[] = {"Accent", "Slide", "Swing", "Amp", "Filter", "LFO"};
 		for(const auto& item : m.items())
 		{
 			if(item.param != Model::g_marks)
@@ -1682,7 +1694,7 @@ namespace mdJucePlugin
 		case HitKind::Mark:
 			m_gesture = Gesture::Mark;
 			m_markTrack = hit.track;
-			m_markFlag = static_cast<md::RamFlag>(hit.param);
+			m_markFlag = static_cast<Model::Mark>(hit.param);
 			m_markOn = !m_model.mark(hit.track, hit.step, m_markFlag);
 			m_markLast = -1;
 			m_markSent = 0;
@@ -1691,7 +1703,7 @@ namespace mdJucePlugin
 		case HitKind::MarkAll:
 		{
 			// The panel's ALL: not a step to undo, as it changes no step.
-			const auto flag = static_cast<md::RamFlag>(hit.param);
+			const auto flag = static_cast<Model::Mark>(hit.param);
 			send(m_model.markAllEdit(flag, !m_model.markAll(flag)));
 			break;
 		}

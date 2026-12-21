@@ -583,8 +583,8 @@ namespace
 		board.click(board.centre(model.pageToggleRect(track, model.marksGroup())));
 		board.settle(2);
 		require(model.marksHeight(track) > 0, "the marks toggle showed no marks");
-		const auto slideRow = mm ? 0 : 1;
-		require(model.markFlag(slideRow) == md::RamFlag::Slide, "slide's row");
+		const auto slideRow = mm ? 3 : 1;
+		require(model.markFlag(slideRow) == SequencerModel::Mark::Slide, "slide's row");
 		const auto slides = [&]
 		{
 			const auto v = machine.readPattern(pattern);
@@ -600,7 +600,7 @@ namespace
 		board.drag(board.centre(model.markCell(track, slideRow, s0)), board.centre(model.markCell(track, slideRow, s0 + 3)));
 		board.settle();
 		const auto four = 0xfull << s0;
-		require(slides() == (slidesBefore | four) && model.mark(track, s0 + 3, md::RamFlag::Slide),
+		require(slides() == (slidesBefore | four) && model.mark(track, s0 + 3, SequencerModel::Mark::Slide),
 			"the drag did not set slide on four steps");
 		snapshot("_marks");
 		board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
@@ -612,12 +612,74 @@ namespace
 			const auto was = allOn();
 			board.click(board.centre(model.markAllRect(track, 2)));
 			board.settle();
-			require(allOn() != was && model.markAll(md::RamFlag::Swing) != was, "swing's switch did not change");
+			require(allOn() != was && model.markAll(SequencerModel::Mark::Swing) != was, "swing's switch did not change");
 			board.click(board.centre(model.markAllRect(track, 2)));
 			board.settle();
 			require(allOn() == was, "swing's switch did not change back");
 		}
 		std::cout << "  marks: a drag set slide on steps " << s0 + 1 << " to " << s0 + 4 << " and undo cleared them\n";
+		if(mm)
+		{
+			// The trig's parts. A drag across filter's row over empty steps places filter trigs alone, as trig select
+			// does on the machine: hollow cells. Taking amp away from a full trig leaves its filter and LFO. Undo puts
+			// both back.
+			using Mark = SequencerModel::Mark;
+			const auto block = [&](const md::RamMmTrig _block)
+			{
+				const auto v = machine.readPattern(pattern);
+				return _block == md::RamMmTrig::Amp ? v.trigs[static_cast<size_t>(track)]
+					: v.mmTrigs[static_cast<size_t>(_block)][static_cast<size_t>(track)];
+			};
+			const auto any = [&]
+			{
+				return block(md::RamMmTrig::Amp) | block(md::RamMmTrig::Filter) | block(md::RamMmTrig::Lfo)
+					| block(md::RamMmTrig::Note);
+			};
+			const auto before = any();
+			const auto filtersBefore = block(md::RamMmTrig::Filter);
+			int e0 = 0;
+			while(e0 + 1 < model.steps() && (before >> e0 & 3) != 0)
+				++e0;
+			int full = -1;
+			for(int s = 0; s < model.steps() && full < 0; ++s)
+				if(model.trig(track, s) && !model.partial(track, s))
+					full = s;
+			require(e0 + 1 < model.steps() && full >= 0, "no two empty steps, or no full trig, on the track");
+			require(model.markFlag(1) == Mark::Filter && model.markFlag(0) == Mark::Amp, "the parts' rows");
+			board.drag(board.centre(model.markCell(track, 1, e0)), board.centre(model.markCell(track, 1, e0 + 1)));
+			board.settle();
+			const auto two = 3ull << e0;
+			require(block(md::RamMmTrig::Filter) == (filtersBefore | two) && (block(md::RamMmTrig::Amp) & two) == 0
+				&& (block(md::RamMmTrig::Note) & two) == 0, "the drag did not place filter trigs alone");
+			require(model.trig(track, e0) && model.partial(track, e0), "the board does not show the filter trig");
+			// A double click in the notes lane gives it a note, and only that, as holding its trig and pressing Right.
+			const auto noteByte = [&] { return machine.readPattern(pattern).notes[static_cast<size_t>(track)][static_cast<size_t>(e0)]; };
+			const auto n = model.noteLow(track) + 2;
+			require(noteByte() == 0xff, "the filter trig has a note already");
+			board.doubleClick(board.point(model.stepX(e0) + model.stepWidth() / 2, model.noteY(track, n)
+				+ SequencerModel::g_semitone / 2));
+			board.settle();
+			require(noteByte() == n && block(md::RamMmTrig::Filter) == (filtersBefore | two)
+				&& (block(md::RamMmTrig::Amp) & two) == 0 && (block(md::RamMmTrig::Note) & two) == 0
+				&& model.note(track, e0) == n && model.partial(track, e0), "the note did not go on the filter trig alone");
+			board.click(board.centre(model.markCell(track, 0, full)));
+			board.settle();
+			require(!(block(md::RamMmTrig::Amp) >> full & 1) && (block(md::RamMmTrig::Filter) >> full & 1)
+				&& (block(md::RamMmTrig::Lfo) >> full & 1) && model.partial(track, full), "amp was not taken away");
+			snapshot("_parts");
+			board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+			board.settle();
+			require((block(md::RamMmTrig::Amp) >> full & 1) && !model.partial(track, full), "undo did not put amp back");
+			board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+			board.settle();
+			require(noteByte() == 0xff && block(md::RamMmTrig::Filter) == (filtersBefore | two),
+				"undo did not take the note away and keep the filter trig");
+			board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+			board.settle();
+			require(any() == before, "undo did not take the filter trigs away");
+			std::cout << "  parts: filter alone on steps " << e0 + 1 << " and " << e0 + 2 << ", note " << n << " on step "
+				<< e0 + 1 << ", amp off step " << full + 1 << ", all undone\n";
+		}
 
 		// In the lane, a drag on one picked trig sets it alone.
 		const auto laneX = [&](const int _step) { return model.stepX(_step) + model.stepWidth() / 2; };

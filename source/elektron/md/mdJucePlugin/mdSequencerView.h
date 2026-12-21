@@ -158,7 +158,7 @@ namespace mdJucePlugin
 
 		Gesture m_gesture = Gesture::None;
 		int m_markTrack = -1;
-		md::RamFlag m_markFlag = md::RamFlag::Accent;
+		SequencerModel::Mark m_markFlag = SequencerModel::Mark::Accent;
 		bool m_markOn = false;
 		int m_markLast = -1;
 		uint64_t m_markSent = 0;	// the steps this drag has set

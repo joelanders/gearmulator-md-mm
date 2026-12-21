@@ -245,6 +245,8 @@ namespace md
 		// record's, not the copies the sequencer plays the loaded pattern from.
 		RamEditResult setScale(RamBridgeMemory& _mem, int _pattern, int _scale);
 		RamEditResult setMmTrig(RamBridgeMemory& _mem, int _pattern, int _track, int _step, RamMmTrig _block, bool _on);
+		// As holding the step's trig and pressing Right on the panel: only the note changes. A step takes one if it has
+		// a trig of any kind, a trigless one or a part placed alone included, as the panel gives it.
 		RamEditResult setNote(RamBridgeMemory& _mem, int _pattern, int _track, int _step, uint8_t _note);
 		uint16_t readTempo(RamBridgeMemory& _mem) const;
 		// The MD keeps swing as (percent - 50) * 16384 / 50, rounded; the MM as percent - 50.
