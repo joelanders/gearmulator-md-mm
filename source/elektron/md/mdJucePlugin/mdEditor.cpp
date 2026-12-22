@@ -411,6 +411,36 @@ namespace mdJucePlugin
 		{
 			m_controller.assignMachine(_track, _machine);
 		});
+		m_sequencerView->setSendKit([this](const std::vector<SequencerModel::KitSet>& _sets)
+		{
+			std::vector<md::automation::ParameterChange> values;
+			for(const auto& s : _sets)
+			{
+				if(s.track < 0)
+					m_controller.sendEffect(s.param, s.value);
+				else if(s.param >= SequencerModel::g_lfoSetting)
+					m_controller.sendLfo(s.track, s.param - SequencerModel::g_lfoSetting, s.value);
+				else
+					values.push_back({static_cast<uint8_t>(s.param / 8), static_cast<uint8_t>(s.track),
+						static_cast<uint8_t>(s.param % 8), static_cast<uint8_t>(s.value)});
+			}
+			m_controller.sendKitParameters(values);
+		},
+		[this](const md::RamKitView& _kit)
+		{
+			const auto mm = getModel() == md::MachineModel::Monomachine;
+			std::vector<md::automation::ParameterChange> values;
+			for(uint8_t t = 0; t < (mm ? 6 : 16); ++t)
+				for(uint8_t p = 0; p < (mm ? 56 : 24); ++p)
+					if(const auto value = _kit.params[t][p]; value <= 127)
+						values.push_back({static_cast<uint8_t>(p / 8), t, static_cast<uint8_t>(p % 8), value});
+			m_controller.followKitParameters(values);
+		});
+		m_sequencerView->setAutoSaveKit(getProcessor().getConfig().getBoolValue("sequencerAutoSaveKit", false),
+			[this](const bool _on)
+		{
+			getProcessor().getConfig().setValue("sequencerAutoSaveKit", _on);
+		});
 		// A board opened again in the same session shows what it showed.
 		auto& processor = dynamic_cast<AudioPluginAudioProcessor&>(getProcessor());
 		m_boardTracksLoads = processor.boardTracksLoads();
@@ -1065,6 +1095,9 @@ namespace mdJucePlugin
 		auto* const panel = getRmlComponent();
 		if(!m_computerKeyboardEnabled || !panel || settingsOpened()
 			|| panel->isCurrentlyBlockedByAnotherModalComponent())
+			return false;
+		// A value typed into one of the board's fields takes the keys.
+		if(m_sequencerView && m_sequencerView->isTyping())
 			return false;
 
 		juceRmlUi::RmlInterfaces::ScopedAccess access(*panel);

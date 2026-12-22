@@ -80,8 +80,17 @@ namespace mdJucePlugin
 		void selectPattern(int _pattern);
 		// Sets the tempo the sequencer runs at, bpm x 24 (SET TEMPO).
 		void setTempo(int _bpmTimes24);
-		// Puts a machine on a track as the panel does (ASSIGN MACHINE), keeping the MD's effects and routing.
+		// Puts a machine on a track as the panel does (ASSIGN MACHINE), keeping the MD's effects and routing. It moves
+		// settings of the working kit, which only the kit in RAM shows (a dump gives the saved one): once it has the
+		// machine, followKitParameters().
 		void assignMachine(int _track, int _machine);
+		// Sets the working kit's parameters whatever the plugin's own say they are, and has those follow.
+		void sendKitParameters(const std::vector<md::automation::ParameterChange>& _values);
+		// MD: a setting of a track's LFO, and a master effect's parameter (see mdmidiprotocol.h).
+		void sendLfo(int _track, int _setting, int _value);
+		void sendEffect(int _index, int _value);
+		// The plugin's parameters take the working kit's values as they are on the machine.
+		void followKitParameters(const std::vector<md::automation::ParameterChange>& _values);
 		std::vector<uint8_t> createAutomationSnapshot() const;
 		bool restoreAutomationSnapshot(const std::vector<uint8_t>& _snapshot);
 
@@ -140,6 +149,7 @@ namespace mdJucePlugin
 			const pluginLib::Description& _description, uint8_t _part, int _uid,
 			const pluginLib::Parameter::PartFormatter& _formatter) override;
 		void requestKitState();
+		template<typename T> void sendSysexBody(const T& _body) const;	// without its F0 and F7
 		void requestAutomationState(bool _forceApplyKitDump);
 		void transmitParameterChange(const md::automation::ParameterChange& _change);
 		bool transmitRealtimeParameterChange(

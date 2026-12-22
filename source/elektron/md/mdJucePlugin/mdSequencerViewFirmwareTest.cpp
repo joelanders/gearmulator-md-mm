@@ -253,6 +253,13 @@ namespace
 			up(_modifiers);
 		}
 
+		void rightClick(const Rml::Vector2f _p)
+		{
+			m_context.ProcessMouseMove(static_cast<int>(_p.x), static_cast<int>(_p.y), 0);
+			m_context.ProcessMouseButtonDown(1, 0);
+			m_context.ProcessMouseButtonUp(1, 0);
+		}
+
 		void key(const Rml::Input::KeyIdentifier _key, const int _modifiers)
 		{
 			m_context.ProcessKeyDown(_key, _modifiers);
@@ -381,14 +388,28 @@ namespace
 			}
 		}
 
-		// A drag along the track sweeps all four into the selection; there is no selected track besides.
-		board.drag(cell(track, run), cell(track, run + 3));
+		// A drag from the step numbers down sweeps what it passes. With shift a sweep starts on a trig too, where a plain
+		// drag would move it: along the track, all four into the selection; there is no selected track besides.
+		board.drag(board.point(model.stepX(run) + 2.0f, model.rowsTop() - 6.0f), cell(track, run + 3));
+		board.settle(2);
+		{
+			size_t passed = 0;
+			for(int t = 0; t <= track; ++t)
+				for(int s = run; s <= run + 3; ++s)
+					passed += model.trig(t, s) ? 1 : 0;
+			require(passed >= 4 && model.picked().size() == passed && model.pickedSteps(track).size() == 4,
+				"a sweep from the step numbers did not select what it passed");
+		}
+		board.click(board.point(model.stepX(run) + 2.0f, model.rowsTop() - 6.0f));
+		board.settle(2);
+		require(model.picked().empty(), "a click on the step numbers did not drop the selection");
+		board.drag(cell(track, run), cell(track, run + 3), Rml::Input::KM_SHIFT);
 		board.settle(2);
 		require(model.pickedSteps(track) == std::vector<int>{run, run + 1, run + 2, run + 3}
-			&& model.linked() == std::vector<int>{track}, "sweep did not select the four trigs");
+			&& model.picked().size() == 4, "sweep did not select the four trigs");
 
-		// The sliders icon opens the track's choice; volume goes on as a lane, with its slider at the lane's end, and
-		// the track opens with it. Then volume's group's toggle, beside solo, shows its page.
+		// The sliders icon opens the track's menu; volume goes on as a lane, with its slider at the lane's end, and
+		// the track opens with it. Then the tab of volume's group, over the sliders' column, shows its page.
 		const auto volume = mm ? 13 : 17;
 		const auto menuItem = [&](const int _param) -> SequencerModel::MenuItem
 		{
@@ -413,7 +434,7 @@ namespace
 		board.settle(2);
 		require(!model.menuOpen(), "a click outside did not close the menu");
 		const auto volumePage = volume / SequencerModel::g_groupSize;
-		board.click(board.centre(model.pageToggleRect(track, volumePage)));
+		board.click(board.centre(model.pageTab(volumePage)));
 		board.settle(2);
 		const auto laneOf = [&](const int _track, const int _param)
 		{
@@ -438,8 +459,8 @@ namespace
 						return board.centre(k.rect);
 			throw std::runtime_error("no page slider for parameter " + std::to_string(_param));
 		};
-		require(model.trackView(track).pages == std::vector<uint8_t>{static_cast<uint8_t>(volumePage)},
-			"volume's page not shown");
+		require(model.shownPages() == std::vector<uint8_t>{static_cast<uint8_t>(volumePage)} && !model.allOpen(),
+			"volume's page not shown, or its tab opened a closed track");
 
 		// Dragging the volume slider moves all four selected trigs by the same amount.
 		const auto base = model.base(track, volume);
@@ -559,8 +580,11 @@ namespace
 		};
 		pickFour();
 		board.key(Rml::Input::KI_C, Rml::Input::KM_META);
+		// A click on the empty step makes a trig there and leaves nothing picked; the paste goes over it.
 		board.click(cell(track, free));
 		board.settle(2);
+		require(trig(machine.readPattern(pattern), track, free) && model.picked().empty(),
+			"a click on an empty step did not make a trig, or picked something");
 		snapshot("_cursor");
 		board.key(Rml::Input::KI_V, Rml::Input::KM_META);
 		board.settle();
@@ -568,7 +592,11 @@ namespace
 		require(model.picked().size() == 4 && model.picked().front().step == free, "the pasted trigs are not picked");
 		board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
 		board.settle();
-		require(goneFrom(free) && landedAt(run), "undo did not take the paste away");
+		require(trig(machine.readPattern(pattern), track, free) && locks(track, free) != afterDrag[0] && landedAt(run),
+			"undo did not take the paste away, back to the trig the click made");
+		board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+		board.settle();
+		require(goneFrom(free) && landedAt(run), "undo did not take the made trig away");
 		pickFour();
 		board.drag(cell(track, run), cell(track, free));
 		board.settle();
@@ -578,11 +606,146 @@ namespace
 		require(landedAt(run) && goneFrom(free), "undo did not move them back");
 		std::cout << "  copy, paste and a drag move four trigs with their locks to step " << free + 1 << "; undo puts them back\n";
 
-		// Marks: the toggle after the page toggles shows them. A drag across slide's row sets four steps; undo takes
-		// them away. On the MD, swing's switch plays the pattern's steps for every track.
-		board.click(board.centre(model.pageToggleRect(track, model.marksGroup())));
+		// A trig that is not selected is moved by a drag just the same, alone.
+		board.key(Rml::Input::KI_ESCAPE, 0);
 		board.settle(2);
-		require(model.marksHeight(track) > 0, "the marks toggle showed no marks");
+		require(model.picked().empty(), "Escape kept the selection");
+		board.drag(cell(track, run + 3), cell(track, free + 3));
+		board.settle();
+		require(!trig(machine.readPattern(pattern), track, run + 3) && trig(machine.readPattern(pattern), track, free + 3)
+			&& locks(track, free + 3) == afterDrag[3] && trig(machine.readPattern(pattern), track, run)
+			&& model.picked() == std::vector<SequencerModel::Trig>{{track, free + 3}},
+			"a drag did not move a trig that was not selected");
+		board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+		board.settle();
+		require(landedAt(run) && goneFrom(free), "undo did not move the trig back");
+		std::cout << "  a drag moves a trig that was not selected\n";
+
+		// A whole busy pattern, more edits than the bridge takes in a block: every trig and lock goes on delete, comes
+		// back on undo, and lands in another pattern on paste, with no click there first.
+		{
+			const auto other = (pattern + 5) % SequencerModel::g_patterns;
+			const auto bytes = [&](const int _pattern)
+			{
+				return machine.withDevice([&](md::Device& _device)
+				{
+					md::MicrocontrollerRamBridgeMemory memory(_device.getHardware().getUC());
+					return _device.getRamBridge()->readPatternBytes(memory, _pattern);
+				});
+			};
+			const auto put = [&](const int _pattern, const std::vector<uint8_t>& _bytes)
+			{
+				machine.withDevice([&](md::Device& _device)
+				{
+					md::MicrocontrollerRamBridgeMemory memory(_device.getHardware().getUC());
+					_device.getRamBridge()->writePatternBytes(memory, _pattern, _bytes);
+					return 0;
+				});
+			};
+			const auto ownBytes = bytes(pattern), otherBytes = bytes(other);
+			machine.withDevice([&](md::Device& _device)
+			{
+				md::MicrocontrollerRamBridgeMemory memory(_device.getHardware().getUC());
+				auto& bridge = *_device.getRamBridge();
+				for(const auto p : {pattern, other})
+				{
+					bridge.setLength(memory, p, 64);
+					for(int t = 0; t < model.tracks(); ++t)
+						for(int s = 0; s < 64; ++s)
+						{
+							bridge.setTrig(memory, p, t, s, false);
+							// Marks stay on a step without its trig, so the factory's go first.
+							for(const auto flag : {md::RamFlag::Accent, md::RamFlag::Slide, md::RamFlag::Swing})
+								bridge.setFlag(memory, p, t, s, flag, false);
+						}
+				}
+				for(int t = 0; t < model.tracks(); ++t)
+					for(int s = t % 2; s < 64; s += 2)
+					{
+						bridge.setTrig(memory, pattern, t, s, true);
+						for(int k = 0; k < 3 && k < static_cast<int>(model.slots(t, 0).size()); ++k)
+							bridge.setLock(memory, pattern, t, model.slots(t, 0)[static_cast<size_t>(k)], s,
+								static_cast<uint8_t>(t + s + k));
+					}
+				return 0;
+			});
+			board.settle();
+			// What the board shows of a pattern: every step's trig and what it carries.
+			const auto content = [&](const int _pattern)
+			{
+				SequencerModel m(_model, model.width(), model.height());
+				m.setView(machine.readPattern(_pattern));
+				std::vector<SequencerModel::StepState> steps;
+				for(int t = 0; t < m.tracks(); ++t)
+					for(int s = 0; s < m.steps(); ++s)
+						steps.push_back(m.stepState(t, s));
+				return steps;
+			};
+			const auto full = content(pattern);
+			const auto empty = content(other);
+			size_t trigs = 0, lockCount = 0;
+			for(const auto& s : full)
+			{
+				trigs += s.trig ? 1 : 0;
+				lockCount += s.locks.size();
+			}
+			require(trigs + lockCount > 2 * md::RamBridge::g_editsPerBlock, "the pattern is not busy enough for the test");
+			for(int t = 0; t < model.tracks(); ++t)
+				if(model.trackView(t).open)
+				{
+					board.click(rowPoint(t, 8.0f));
+					board.settle(1);
+				}
+			const auto sweepAll = [&]
+			{
+				board.drag(board.point(model.stepX(0) + 2.0f, model.rowsTop() - 6.0f),
+					cell(model.tracks() - 1, model.steps() - 1));
+				board.settle(2);
+				require(model.picked().size() == trigs, "the sweep did not select the whole pattern");
+			};
+			sweepAll();
+			board.key(Rml::Input::KI_DELETE, 0);
+			board.settle(24);
+			require(content(pattern) == empty, "delete left some of a whole pattern");
+			board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+			board.settle(24);
+			require(content(pattern) == full, "undo did not bring a whole pattern back");
+			sweepAll();
+			board.key(Rml::Input::KI_C, Rml::Input::KM_META);
+			board.click(board.centre(model.patternButton()));
+			board.settle(2);
+			const auto at = model.patternCell(other);
+			board.click(board.point(at.x + SequencerModel::g_patternLaunch + 6.0f, at.y + at.h / 2));
+			board.settle(4);
+			require(model.shownPattern() == other && !model.cursor(), "the other pattern is not shown afresh");
+			board.key(Rml::Input::KI_V, Rml::Input::KM_META);
+			board.settle(24);
+			require(content(other) == full, "a paste in another pattern did not land whole where it was copied from");
+			put(pattern, ownBytes);
+			put(other, otherBytes);
+			board.click(board.centre(model.patternButton()));
+			board.settle(2);
+			const auto back = model.patternCell(pattern);
+			board.click(board.point(back.x + SequencerModel::g_patternLaunch + 6.0f, back.y + back.h / 2));
+			board.settle(16);
+			require(model.following() && model.view().pattern == pattern, "not back on the first pattern");
+			board.key(Rml::Input::KI_ESCAPE, 0);
+			// Open as it was, for what follows.
+			board.click(rowPoint(track, 8.0f));
+			board.settle(2);
+			std::cout << "  " << trigs << " trigs and " << lockCount << " locks deleted, undone and pasted in "
+				<< SequencerModel::patternName(other) << ", all of them\n";
+		}
+
+		// Marks: the row over the menu's columns shows them. A drag across slide's row sets four steps; undo takes
+		// them away. On the MD, swing's switch plays the pattern's steps for every track.
+		board.click(rowPoint(track, model.choiceX()));
+		board.settle(2);
+		board.click(board.centre(model.menuMarks()));
+		board.settle(2);
+		board.click(outsideMenu());
+		board.settle(2);
+		require(model.marksHeight(track) > 0, "the menu's marks row showed no marks");
 		const auto slideRow = mm ? 3 : 1;
 		require(model.markFlag(slideRow) == SequencerModel::Mark::Slide, "slide's row");
 		const auto slides = [&]
@@ -732,9 +895,10 @@ namespace
 			if(!model.trig(track, s))
 				empty = s;
 		require(empty >= 0, "no empty step on the track");
-		board.click(cell(track, empty));
+		board.click(board.point(model.stepX(empty) + 2.0f, model.rowsBottom() - 2.0f));
 		board.settle(2);
-		require(model.picked().empty() && model.linked().empty(), "a click on an empty step did not clear");
+		require(model.picked().empty() && !model.trig(track, empty),
+			"a click under the tracks did not clear");
 		const auto kitBefore = static_cast<int>(machine.readKit().params[static_cast<size_t>(track)][volume]);
 		require(kitBefore == base, "kit volume in RAM is not the board's");
 		// From the page's slider, this time.
@@ -746,21 +910,76 @@ namespace
 		require(model.base(track, volume) == kitAfter && locks(track, run) == 0xff, "kit edit left a lock or a stale view");
 		std::cout << "  kit volume " << kitBefore << " -> " << kitAfter << '\n';
 
-		// Two tracks picked by name: the menu chooses for both, and the slider turns both kits.
-		// The other track needs a free step for a trig of its own below.
+		// A trig just made is not picked, so the slider goes on turning the kit. A click of its own picks it, and the
+		// slider locks it alone.
+		{
+			const std::vector<SequencerModel::Trig> one{{track, empty}};
+			const auto undo = [&]
+			{
+				board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+				board.settle(20);
+			};
+			board.click(cell(track, empty));
+			board.settle();
+			require(model.trig(track, empty) && model.picked().empty(), "a new trig is missing or picked");
+			dragSlider(pageSlider(track, volume), -4 * dir);
+			board.settle(20);
+			const auto turned = model.base(track, volume);
+			require(std::abs(turned - (kitAfter - 4 * dir)) <= 1 && locks(track, empty) == 0xff,
+				"after a new trig the slider did not turn the kit alone");
+			board.click(cell(track, empty));
+			board.settle(2);
+			require(model.picked() == one, "a second click did not pick the new trig");
+			dragSlider(pageSlider(track, volume), 5 * dir);
+			board.settle(20);
+			require(std::abs(static_cast<int>(locks(track, empty)) - (turned + 5 * dir)) <= 1 && model.base(track, volume) == turned,
+				"the slider did not lock the picked trig alone");
+			undo();
+			undo();
+			undo();
+			require(!model.trig(track, empty) && model.base(track, volume) == kitAfter, "undo did not take all three back");
+			// Two clicks at once make it and pick it, in one step to undo. The pause, longer than a double click's, keeps
+			// the clicks before from being the first of the two.
+			juce::Thread::sleep(700);
+			board.doubleClick(cell(track, empty));
+			board.settle();
+			require(model.trig(track, empty) && model.picked() == one, "a double click did not make a trig and pick it");
+			undo();
+			require(!model.trig(track, empty), "undo did not take the double click's trig away");
+			// With Cmd it joins what is picked.
+			board.click(cell(track, run));
+			board.click(cell(track, empty), Rml::Input::KeyModifier::KM_META);
+			board.settle();
+			require(model.trig(track, empty) && model.picked().size() == 2, "a cmd-click's trig did not join the picked one");
+			undo();
+			require(!model.trig(track, empty) && model.base(track, volume) == kitAfter, "undo did not take the cmd-click's trig away");
+			board.key(Rml::Input::KI_ESCAPE, 0);
+			board.click(slider(track, volume));
+			board.settle(2);
+			std::cout << "  a new trig is not picked: the slider turns the kit until a click picks it\n";
+		}
+
+		// Another track's volume too: its menu gives it a lane, Cmd picks both volume sliders, and one drag turns
+		// both kits. The other track needs a free step for a trig of its own below.
 		int other = -1;
 		for(int t = 1; t < model.tracks() && other < 0; ++t)
 			for(int s = 0; s < model.steps() && other < 0 && t != track; ++s)
 				if(!model.trig(t, s))
 					other = t;
 		require(other >= 0, "no other track has a free step");
-		board.click(rowPoint(track, 50.0f));
-		board.click(rowPoint(other, 50.0f), Rml::Input::KeyModifier::KM_META);
+		board.click(rowPoint(other, 50.0f));
 		board.settle(2);
-		require(model.linked() == std::vector<int>{std::min(track, other), std::max(track, other)}, "two tracks by name");
+		require(model.pickedSliders() == std::vector<SequencerModel::SliderPick>{{track, volume}}
+			&& model.machinesTrack() == other, "a click on a name changed the picked sliders, or opened no machines");
+		{
+			const auto r = model.machinesRect();
+			board.click(board.point(r.x > 30.0f ? 4.0f : model.width() - 4.0f, model.height() - 4.0f));
+			board.settle(2);
+			require(model.machinesTrack() < 0 && model.pickedSliders().size() == 1, "a click outside kept the machines");
+		}
 		board.click(rowPoint(other, model.choiceX()));
 		board.settle(2);
-		require(model.menuTracks().size() == 2, "menu is not for both tracks");
+		require(model.menuTracks() == std::vector<int>{other}, "menu is not the other track's");
 		if(!model.menuShows(volume))
 			board.click(board.centre(menuItem(volume).row));
 		board.move(board.centre(menuItem(volume).row));
@@ -768,7 +987,12 @@ namespace
 		snapshot("_menu");
 		board.click(outsideMenu());
 		board.settle(2);
-		require(laneOf(other, volume) >= 0 && laneOf(track, volume) >= 0, "the menu did not give both tracks volume");
+		require(laneOf(other, volume) >= 0 && laneOf(track, volume) >= 0, "the menu did not give the other track volume");
+		board.click(slider(track, volume));
+		board.click(slider(other, volume), Rml::Input::KeyModifier::KM_META);
+		board.settle(2);
+		require(model.pickedSliders() == std::vector<SequencerModel::SliderPick>{{std::min(track, other), volume},
+			{std::max(track, other), volume}}, "cmd-click did not pick both volume sliders");
 		const auto kitA = model.base(track, volume), kitB = model.base(other, volume);
 		const auto both = std::max(kitA, kitB) > 110 ? -1 : 1;
 		sliderDrag(track, volume, 8 * both);
@@ -776,12 +1000,12 @@ namespace
 		const auto kit = machine.readKit();
 		require(std::abs(kit.params[static_cast<size_t>(track)][volume] - (kitA + 8 * both)) <= 1
 			&& std::abs(kit.params[static_cast<size_t>(other)][volume] - (kitB + 8 * both)) <= 1,
-			"linked slider did not turn both kits");
-		std::cout << "  linked kit volumes " << kitA << ", " << kitB << " -> "
+			"the picked sliders did not turn both kits");
+		std::cout << "  picked sliders' kit volumes " << kitA << ", " << kitB << " -> "
 			<< static_cast<int>(kit.params[static_cast<size_t>(track)][volume]) << ", "
 			<< static_cast<int>(kit.params[static_cast<size_t>(other)][volume]) << '\n';
 
-		// Trigs picked on both tracks: one drag locks both.
+		// Trigs picked on both tracks, the sliders still picked: one drag locks both.
 		int otherStep = -1;
 		for(int s = 0; s < model.steps() && otherStep < 0; ++s)
 			if(!model.trig(other, s))
@@ -793,12 +1017,13 @@ namespace
 		board.click(cell(track, run));
 		board.click(cell(other, otherStep), Rml::Input::KeyModifier::KM_META);
 		board.settle(2);
-		require(model.picked().size() == 2, "two trigs on two tracks not picked");
+		require(model.picked().size() == 2 && model.pickedSliders().size() == 2,
+			"two trigs on two tracks not picked, or the sliders dropped");
 		const auto startA = model.value(track, run, volume), startB = model.value(other, otherStep, volume);
 		sliderDrag(track, volume, -7 * both);
 		require(std::abs(locks(track, run) - (startA - 7 * both)) <= 1
-			&& std::abs(locks(other, otherStep) - (startB - 7 * both)) <= 1, "linked slider did not lock both trigs");
-		std::cout << "  linked locks " << locks(track, run) << ", " << locks(other, otherStep) << '\n';
+			&& std::abs(locks(other, otherStep) - (startB - 7 * both)) <= 1, "the picked sliders did not lock both trigs");
+		std::cout << "  picked sliders' locks " << locks(track, run) << ", " << locks(other, otherStep) << '\n';
 
 		// Alt on an arrow opens every track; once they outgrow the board it scrolls under the wheel.
 		board.click(rowPoint(0, 8.0f), Rml::Input::KeyModifier::KM_ALT);
@@ -871,11 +1096,64 @@ namespace
 			"unmute did not reach the machine");
 		std::cout << "  mute and solo on the machine\n";
 
+		// However soon the next click comes, the machine ends up with the last one's mutes and the board shows them. So
+		// too for mutes made on the machine itself, which the board only follows.
+		{
+			auto& controls = dynamic_cast<mdJucePlugin::Controller&>(machine.processor().getController());
+			std::string stuck;
+			const auto check = [&](const std::string& _what, const int _ticks, const int _mutes, const bool _solo)
+			{
+				for(int i = 0; i < 25 && (i < 3 || model.mutesPending()); ++i)
+					board.settle(4);
+				board.settle(8);
+				if(machine.readMutes() == _mutes && model.soloed(track) == _solo && model.wantedMutes() == _mutes && !model.mutesPending())
+					return;
+				stuck += "\n    " + _what + ' ' + std::to_string(_ticks) + " ticks apart: the machine has "
+					+ std::to_string(machine.readMutes()) + ", the board " + std::to_string(model.wantedMutes());
+				for(int i = 0; i < 4 && (machine.readMutes() || model.soloed(track)); ++i)
+				{
+					if(model.soloed(track))
+						board.click(board.centre(model.soloRect(track)));
+					for(int t = 0; t < model.tracks(); ++t)
+						if(model.muted(t))
+							board.click(board.centre(model.muteRect(t)));
+					board.settle(90);
+				}
+			};
+			for(const int ticks : {0, 1, 2, 3, 5, 8, 12})
+			{
+				const auto solo = [&] { board.click(board.centre(model.soloRect(track))); };
+				const auto mute = [&] { board.click(board.centre(model.muteRect(other))); };
+				solo();
+				board.settle(ticks);
+				solo();
+				check("solo on, off", ticks, 0, false);
+				solo();
+				board.settle(ticks);
+				solo();
+				board.settle(ticks);
+				solo();
+				check("solo on, off, on", ticks, all & ~(1 << track), true);
+				solo();
+				check("solo off", ticks, 0, false);
+				mute();
+				board.settle(ticks);
+				mute();
+				check("mute on, off", ticks, 0, false);
+				controls.sendTrackMute(other, true);
+				board.settle(ticks);
+				controls.sendTrackMute(other, false);
+				check("the machine's own mute on, off", ticks, 0, false);
+			}
+			require(stuck.empty(), "mutes stuck:" + stuck);
+			std::cout << "  mute and solo on and off again at once and up to 200 ms apart, none stuck\n";
+		}
+
 		if(mm)
 		{
 			// The notes lane: a note dragged up two semitones moves on the machine; a double click off the notes puts
 			// a trig with that note on an empty step, and one on a note takes it away.
-			board.click(cell(track, empty));
+			board.key(Rml::Input::KI_ESCAPE, 0);
 			board.click(rowPoint(track, 8.0f));
 			board.settle(4);
 			require(model.trackView(track).open && model.notesHeight(track) > 0, "an open MM track shows no notes");
@@ -894,7 +1172,30 @@ namespace
 			board.settle(4);
 			require(noteOf(s0) == n0 + 2 && model.note(track, s0) == n0 + 2,
 				"note drag set the note to " + std::to_string(noteOf(s0)) + ", not " + std::to_string(n0 + 2));
+			// Across, it moves by steps, its new note along with it, and one undo puts both back.
+			int to = -1;
+			for(int s = 0; s < model.steps() && to < 0; ++s)
+				if(!model.trig(track, s))
+					to = s;
+			const auto dragged = board.centre(model.noteRect(track, s0));
+			board.drag(dragged, {board.point(model.stepX(to) + model.stepWidth() / 2, 0.0f).x,
+				dragged.y - SequencerModel::g_semitone * ratio});
+			board.settle(4);
+			require(!trig(machine.readPattern(pattern), track, s0) && trig(machine.readPattern(pattern), track, to)
+				&& noteOf(to) == n0 + 3 && model.picked() == std::vector<SequencerModel::Trig>{{track, to}},
+				"a note dragged across did not move");
+			board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+			board.settle(4);
+			require(!trig(machine.readPattern(pattern), track, to) && noteOf(s0) == n0 + 2, "undo did not move the note back");
 			const auto target = n0 - 1;
+			board.click(board.point(model.stepX(empty) + model.stepWidth() / 2,
+				model.noteY(track, target) + SequencerModel::g_semitone / 2));
+			board.settle(4);
+			require(noteOf(empty) == target && model.picked().empty(), "a click in the notes lane did not add a note, or picked it");
+			board.key(Rml::Input::KI_Z, Rml::Input::KM_META);
+			board.settle(4);
+			require(!trig(machine.readPattern(pattern), track, empty), "undo did not take the note away");
+			juce::Thread::sleep(700);	// or the click before is the double click's first
 			board.doubleClick(board.point(model.stepX(empty) + model.stepWidth() / 2,
 				model.noteY(track, target) + SequencerModel::g_semitone / 2));
 			board.settle(4);
@@ -910,16 +1211,9 @@ namespace
 			board.settle(2);
 		}
 
-		// The ruler's row, for every track: a page toggle there shows its page on all, and again hides it; its arrow
-		// opens every track, and again closes them.
+		// The ruler's row, for every track: its triangle opens every track, and again closes them. With all of them
+		// closed a page's tab opens them on it; Cmd adds a page.
 		const auto rulerY = SequencerModel::g_topBar + SequencerModel::g_ruler / 2;
-		board.click(board.centre(model.pageToggleRect(-1, 1)));
-		board.settle(2);
-		require(model.showsPage(-1, 1) && model.allOpen(), "the ruler's page toggle did not show the page on every track");
-		snapshot("_all");
-		board.click(board.centre(model.pageToggleRect(-1, 1)));
-		board.settle(2);
-		require(!model.showsPageSomewhere(1), "the ruler's page toggle did not hide the page again");
 		if(model.allOpen())
 		{
 			board.click(board.point(8.0f, rulerY));
@@ -932,13 +1226,154 @@ namespace
 		board.settle(2);
 		require(!model.trackView(0).open && !model.trackView(model.tracks() - 1).open,
 			"the ruler's arrow did not close every track");
-		std::cout << "  the ruler's toggles and arrow act on every track\n";
+		board.click(board.centre(model.pageTab(1)));
+		board.settle(2);
+		require(model.allOpen() && model.shownPages() == std::vector<uint8_t>{1}, "a tab did not open every track on its page");
+		snapshot("_all");
+		board.click(board.centre(model.pageTab(0)), Rml::Input::KM_META);
+		board.settle(2);
+		require(model.shownPages() == std::vector<uint8_t>{0, 1}, "Cmd did not add a page");
+		snapshot("_two_pages");
+		board.click(board.centre(model.pageTab(1)), Rml::Input::KM_META);
+		board.settle(2);
+		require(model.shownPages() == std::vector<uint8_t>{0}, "Cmd did not drop the page");
+		board.click(board.point(8.0f, rulerY));
+		board.settle(2);
+		require(!model.trackView(0).open, "the tracks did not close again");
+		std::cout << "  the ruler's triangle and the page tabs act on every track\n";
 
-		// Patterns. The pattern button opens all 128; a click on one shows it and the board stops following the
-		// machine's. Edits and the length go to the pattern shown, while the machine plays its own undisturbed; the
-		// launch triangle makes the machine play the pattern shown, at its own pattern's end.
+		// Patterns. While the machine is stopped, one picked goes on the machine with its kit, and Play plays it.
 		const auto playState = [&] { return SequencerViewTestAccess::bridge(*editor)->latestPlay(); };
 		require(model.shownPattern() == pattern && model.following(), "the board does not follow the machine");
+		const auto pick = [&](const int _pattern)
+		{
+			board.click(board.centre(model.patternButton()));
+			board.settle(2);
+			const auto r = model.patternCell(_pattern);
+			board.click(board.point(r.x + SequencerModel::g_patternLaunch + 6.0f, r.y + r.h / 2));
+		};
+		const auto pressPlay = [&]
+		{
+			board.down(board.centre(model.playButton()));
+			board.settle(3);
+			board.up();
+			board.settle(30);
+		};
+		{
+			// One with another kit, among the next ones.
+			const auto kit = model.kitName();
+			const auto first = model.view();
+			int loaded = -1;
+			for(int p = pattern + 1; p < pattern + 24 && loaded < 0; ++p)
+			{
+				pick(p);
+				board.settle(16);
+				require(!model.patternsOpen() && playState().pattern == p && model.following() && model.view().pattern == p
+					&& model.cued() < 0, "a pattern picked while stopped did not go on the machine");
+				if(model.kitName() != kit)
+					loaded = p;
+			}
+			require(loaded >= 0, "no pattern with another kit");
+			std::cout << "  picked while stopped, " << SequencerModel::patternName(loaded) << " is on the machine with its kit \""
+				<< model.kitName() << "\"\n";
+			pressPlay();
+			require(model.playing() && playState().pattern == loaded && model.playStep() >= 0,
+				"Play did not play the pattern picked");
+			board.down(board.centre(model.playButton()));
+			board.settle(3);
+			board.up();
+			board.settle(60);
+			pick(pattern);
+			board.settle(16);
+			require(playState().pattern == pattern && model.following() && model.kitName() == kit
+				&& model.view().trigs == first.trigs, "the first pattern did not come back with its kit");
+
+			// A sound changed lights Save kit. Left unsaved it is gone with the kit; saved, or with the switch on, it is
+			// there when the pattern comes back.
+			board.key(Rml::Input::KI_ESCAPE, 0);
+			const auto wasOpen = model.trackView(0).open;
+			if(!wasOpen)
+				board.click(rowPoint(0, 8.0f));
+			board.settle(2);
+			int knobTrack = -1, knob = -1;
+			for(int t = 0; t < model.tracks() && knob < 0; ++t)
+				for(const auto& page : model.pages(t))
+					for(const auto& k : page.sliders)
+						if(knob < 0 && !k.rect.empty() && k.rect.bottom() < model.height())
+						{
+							knobTrack = t;
+							knob = k.param;
+						}
+			require(knob >= 0, "no slider in sight");
+			const auto sound = [&]
+			{
+				return static_cast<int>(machine.readKit().params[static_cast<size_t>(knobTrack)][static_cast<size_t>(knob)]);
+			};
+			const auto turn = [&](const int _by)
+			{
+				const auto was = sound();
+				dragSlider(pageSlider(knobTrack, knob), _by);
+				board.settle(8);
+				require(sound() != was, "the slider did not change the sound");
+			};
+			const auto leaveAndReturn = [&]
+			{
+				pick(loaded);
+				board.settle(16);
+				pick(pattern);
+				board.settle(16);
+				require(model.kitName() == kit && !model.kitUnsaved(), "a kit just loaded has something to save");
+			};
+			const auto own = sound();
+			const auto by = own > 64 ? -30 : 30;
+			require(!model.kitUnsaved() && !model.autoSaveKit(), "something to save before a change, or the switch is on");
+			turn(by);
+			require(model.kitUnsaved(), "a changed sound did not light Save kit");
+			snapshot("_unsaved");
+			leaveAndReturn();
+			require(sound() == own, "a change left unsaved came back");
+			turn(by);
+			const auto wanted = sound();
+			board.click(board.centre(model.saveKitButton()));
+			board.settle(8);
+			require(!model.kitUnsaved() && sound() == wanted, "Save kit left something to save");
+			leaveAndReturn();
+			require(sound() == wanted, "a saved change did not come back");
+
+			auto& config = machine.processor().getConfig();
+			board.click(board.centre(model.autoSaveButton()));
+			board.settle(2);
+			require(model.autoSaveKit() && config.getBoolValue("sequencerAutoSaveKit", false), "the switch did not turn on");
+			turn(-by);
+			const auto kept = sound();
+			require(!model.kitUnsaved(), "the change was not saved by itself");
+			snapshot("_autosave");
+			leaveAndReturn();
+			require(sound() == kept, "a change saved by itself did not come back");
+			board.click(board.centre(model.undoButton()));
+			board.settle(8);
+			require(sound() == wanted && !model.kitUnsaved(), "undo was not saved by itself");
+			board.move(board.centre(model.playButton()));
+			board.click(board.centre(model.autoSaveButton()));
+			board.settle(2);
+			require(!model.autoSaveKit() && !config.getBoolValue("sequencerAutoSaveKit", true), "the switch did not turn off");
+			turn(-by);
+			require(model.kitUnsaved(), "saved by itself with the switch off");
+			board.click(board.centre(model.saveKitButton()));
+			board.settle(8);
+			require(!model.kitUnsaved(), "Save kit left something to save");
+			if(!wasOpen)
+				board.click(rowPoint(0, 8.0f));
+			board.settle(2);
+			std::cout << "  " << SequencerModel::patternName(pattern) << "'s kit, track " << knobTrack + 1 << ": "
+				<< own << " -> " << wanted << " lost unsaved, kept with Save kit, and kept by itself\n";
+		}
+
+		// Playing, the pattern button opens all 128, and a click on one shows it: the board stops following the
+		// machine's. Edits and the length go to the pattern shown, while the machine plays its own undisturbed; the
+		// launch triangle makes the machine play the pattern shown, at its own pattern's end.
+		pressPlay();
+		require(model.playing() && model.playStep() >= 0, "the first pattern does not play");
 		board.click(board.centre(model.patternButton()));
 		board.settle(2);
 		require(model.patternsOpen(), "the pattern button did not open the patterns");
@@ -952,7 +1387,7 @@ namespace
 		require(!model.patternsOpen() && model.shownPattern() == shown && !model.following()
 			&& model.view().pattern == shown,
 			"a click in the patterns did not show " + SequencerModel::patternName(shown));
-		require(playState().pattern == pattern, "showing a pattern changed the machine's");
+		require(playState().pattern == pattern && model.cued() < 0, "showing a pattern changed the machine's");
 		const auto machineBefore = machine.readPattern(pattern);
 
 		// A trig on the pattern shown, and its length eight steps longer, or shorter from 64.
@@ -984,11 +1419,7 @@ namespace
 		std::cout << "  " << SequencerModel::patternName(shown) << " shown: a trig on track " << freeTrack + 1
 			<< " step " << freeStep + 1 << ", length " << shownLength << " -> " << newLength << '\n';
 
-		// Playing: the machine plays its pattern while the board shows the other, with no playhead on it; an edit
-		// lands there all the same.
-		board.down(board.centre(model.playButton()));
-		board.settle(3);
-		board.up();
+		// The machine still plays its pattern, with no playhead on the other shown; an edit lands there all the same.
 		board.settle(30);
 		require(model.playing() && model.playStep() < 0 && playState().pattern == pattern
 			&& model.shownPattern() == shown, "playing, the board left the pattern shown or put a playhead on it");
@@ -1058,6 +1489,26 @@ namespace
 		board.settle(20);
 		require(playing >= 0 && model.playStep() >= 0 && model.playStep() != playing,
 			"play button: playhead does not follow the sequencer");
+		// Stop shows at once, and Play pressed right after it plays again rather than stopping twice.
+		const auto press = [&]
+		{
+			board.down(board.centre(model.playButton()));
+			board.settle(3);
+			board.up();
+		};
+		press();
+		require(!model.playing() && model.playStep() < 0, "stop did not show at once");
+		board.settle(2);
+		press();
+		require(model.playing(), "play did not show at once");
+		board.settle(60);
+		{
+			const auto clock = SequencerViewTestAccess::bridge(*editor)->latestPlay().clock;
+			board.settle(20);
+			require(model.playing() && model.playStep() >= 0
+				&& SequencerViewTestAccess::bridge(*editor)->latestPlay().clock != clock,
+				"play right after stop did not play");
+		}
 		std::cout << "  playhead moved from step " << playing + 1 << " to " << model.playStep() + 1 << '\n';
 
 		board.down(board.centre(model.playButton()));
@@ -1066,7 +1517,8 @@ namespace
 		board.settle(60);
 		require(model.playStep() < 0, "play button did not stop the sequencer");
 
-		// The top bar: a click takes the next speed; a drag up or down sets swing, accent and the tempo.
+		// The top bar: the speeds' menu takes one; a drag up or down sets swing, accent and the tempo, and a
+		// double-click types one.
 		{
 			const auto dragBy = [&](const SequencerModel::Rect& _r, const float _up)
 			{
@@ -1074,16 +1526,25 @@ namespace
 				board.settle(4);
 			};
 			const auto start = machine.readPattern(pattern);
-			board.click(board.centre(model.speedBox()));
-			board.settle(2);
-			require(machine.readPattern(pattern).tempoMultiplier == (start.tempoMultiplier + 1) % model.speeds()
-				&& model.speed() == (start.tempoMultiplier + 1) % model.speeds(), "a click did not take the next speed");
-			for(int k = 1; k < model.speeds(); ++k)
+			const auto takeSpeed = [&](const int _speed)
 			{
 				board.click(board.centre(model.speedBox()));
 				board.settle(2);
-			}
-			require(machine.readPattern(pattern).tempoMultiplier == start.tempoMultiplier, "the speeds did not come round");
+				require(model.speedsOpen(), "the speed's button did not open the speeds");
+				board.move(board.centre(model.speedCell(_speed)));
+				board.settle(1);
+				if(_speed != start.tempoMultiplier)
+					snapshot("_speeds");
+				board.click(board.centre(model.speedCell(_speed)));
+				board.settle(2);
+				require(!model.speedsOpen(), "the speeds stayed open");
+			};
+			const auto next = (start.tempoMultiplier + 1) % model.speeds();
+			takeSpeed(next);
+			require(machine.readPattern(pattern).tempoMultiplier == next && model.speed() == next,
+				"the speeds' menu did not take the speed");
+			takeSpeed(start.tempoMultiplier);
+			require(machine.readPattern(pattern).tempoMultiplier == start.tempoMultiplier, "the speed did not go back");
 
 			const auto swingBy = start.swing <= 75 ? 5 : -5;
 			dragBy(model.swingBox(), static_cast<float>(swingBy) * SequencerModel::g_lengthDrag);
@@ -1091,6 +1552,7 @@ namespace
 				"the drag did not set swing");
 			dragBy(model.swingBox(), static_cast<float>(-swingBy) * SequencerModel::g_lengthDrag);
 			require(machine.readPattern(pattern).swing == start.swing, "swing did not go back");
+			require(!board.view().isTyping(), "a second drag on a field started typing");
 
 			if(!mm)
 			{
@@ -1110,17 +1572,65 @@ namespace
 				"the drag did not set the tempo two bpm up");
 			dragBy(model.tempoBox(), -2 * SequencerModel::g_lengthDrag);
 			require(std::abs(machine.readPattern(pattern).tempo - start.tempo) <= 1, "the tempo did not go back");
-			std::cout << "  speed came round, swing " << int(start.swing) << "% and back, tempo " << start.tempo / 24.0 << " to "
-				<< faster / 24.0 << " bpm and back\n";
+
+			// Typed: a double-click, the digits and Return; Escape leaves it as it was.
+			const auto type = [&](const SequencerModel::Rect& _r, const std::vector<Rml::Input::KeyIdentifier>& _keys)
+			{
+				board.doubleClick(board.centre(_r));
+				board.settle(1);
+				require(board.view().isTyping(), "a double-click did not start typing");
+				for(const auto k : _keys)
+					board.key(k, 0);
+				board.settle(4);
+			};
+			using namespace Rml::Input;
+			type(model.tempoBox(), {KI_9, KI_8, KI_OEM_PERIOD, KI_5, KI_RETURN});
+			require(!board.view().isTyping() && std::abs(machine.readPattern(pattern).tempo - 985 * 24 / 10) <= 1
+				&& std::abs(model.tempo() - 985 * 24 / 10) <= 1, "the typed tempo was not set");
+			type(model.swingBox(), {KI_6, KI_2, KI_ESCAPE});
+			require(machine.readPattern(pattern).swing == start.swing, "Escape set the typed swing");
+			type(model.swingBox(), {KI_6, KI_2, KI_RETURN});
+			require(machine.readPattern(pattern).swing == 62 && model.swing() == 62, "the typed swing was not set");
+			type(model.swingBox(), {KI_9, KI_9, KI_RETURN});
+			require(machine.readPattern(pattern).swing == 80, "the typed swing was not kept to 80");
+			type(model.swingBox(), {KI_BACK});
+			board.click(board.centre(model.patternButton()));
+			board.settle(2);
+			require(!board.view().isTyping(), "a click elsewhere did not end typing");
+			board.click(board.point(model.width() - 4.0f, model.height() - 4.0f));
+			board.settle(2);
+			type(model.swingBox(), {});
+			for(const auto k : {KI_5, KI_0, KI_RETURN})
+				board.key(k, 0);
+			board.settle(4);
+			type(model.tempoBox(), {});
+			const auto tenths = (start.tempo * 10 + 12) / 24;
+			for(const auto c : std::to_string(tenths / 10) + "." + std::to_string(tenths % 10))
+				board.key(c == '.' ? KI_OEM_PERIOD : static_cast<KeyIdentifier>(KI_0 + (c - '0')), 0);
+			board.key(KI_RETURN, 0);
+			board.settle(4);
+			require(machine.readPattern(pattern).swing == 50 && std::abs(machine.readPattern(pattern).tempo - start.tempo) <= 1,
+				"typed values did not go back");
+			if(start.swing != 50)
+			{
+				type(model.swingBox(), {});
+				for(const auto c : std::to_string(start.swing))
+					board.key(static_cast<KeyIdentifier>(KI_0 + (c - '0')), 0);
+				board.key(KI_RETURN, 0);
+				board.settle(4);
+			}
+			require(machine.readPattern(pattern).swing == start.swing, "swing did not go back after typing");
+			std::cout << "  speed from its menu and back, swing " << int(start.swing) << "% and back, tempo " << start.tempo / 24.0
+				<< " to " << faster / 24.0 << " bpm and back; typed tempo 98.5 and swing 62, Escape, and back\n";
 		}
 
-		// The machines: the arrow after a track's name opens them; one chosen goes on the track, and back.
+		// The machines: a track's name, a button, opens them; one chosen goes on the track, and back.
 		{
 			const auto t = 0;
 			const auto own = model.machineId(t);
-			board.click(board.centre(model.machineArrow(t)));
+			board.click(board.centre(model.machineButton(t)));
 			board.settle(1);
-			require(model.machinesTrack() == t, "the arrow did not open the machines");
+			require(model.machinesTrack() == t, "the name did not open the machines");
 			const auto cells = model.machineCells();
 			const auto at = std::find_if(cells.begin(), cells.end(), [&](const SequencerModel::MachineCell& _c)
 			{
@@ -1144,7 +1654,7 @@ namespace
 			};
 			require(model.machinesTrack() < 0 && waitFor(chosen.id), "the machine was not put on the track");
 			require(model.trackName(t) == chosen.family + '-' + chosen.name, "the track's name did not follow its machine");
-			board.click(board.centre(model.machineArrow(t)));
+			board.click(board.centre(model.machineButton(t)));
 			board.settle(1);
 			const auto back = model.machineCells();
 			board.click(board.centre(std::find_if(back.begin(), back.end(), [&](const SequencerModel::MachineCell& _c)
@@ -1154,6 +1664,137 @@ namespace
 			require(waitFor(own), "the track's machine did not come back");
 			std::cout << "  track 1: " << chosen.family << '-' << chosen.name << " (" << chosen.label
 				<< ") put on and taken off again\n";
+
+			// Undo brings back the machine and its sound, saved or not, and redo the other one. The plugin's own
+			// parameters follow the kit each time.
+			const auto settled = [&]
+			{
+				board.settle(16);
+				return machine.readKit();
+			};
+			const auto same = [&](const md::RamKitView& _a, const md::RamKitView& _b)
+			{
+				return _a.machines == _b.machines && _a.params == _b.params && _a.lfos == _b.lfos && _a.effects == _b.effects;
+			};
+			auto& controller = dynamic_cast<mdJucePlugin::Controller&>(machine.processor().getController());
+			const auto requireParameters = [&](const std::string& _when)
+			{
+				const auto kit = machine.readKit();
+				const auto& descriptions = controller.getParameterDescriptions().getDescriptions();
+				for(uint32_t i = 0; i < descriptions.size(); ++i)
+				{
+					const auto& d = descriptions[i];
+					if(d.page > (mm ? 6 : 2) || d.index > 7)
+						continue;
+					for(int k = 0; k < model.tracks(); ++k)
+						if(const auto* p = controller.getParameter(i, static_cast<uint8_t>(k)))
+							require(p->getUnnormalizedValue() == kit.params[static_cast<size_t>(k)][static_cast<size_t>(d.page * 8 + d.index)],
+								_when + ": the plugin's track " + std::to_string(k + 1) + " parameter " + std::to_string(d.page * 8 + d.index)
+								+ " is not the kit's");
+				}
+			};
+			const auto put = [&](const int _track, const int _id)
+			{
+				board.click(board.centre(model.machineButton(_track)));
+				board.settle(1);
+				const auto all = model.machineCells();
+				const auto cell = std::find_if(all.begin(), all.end(), [&](const SequencerModel::MachineCell& _c) { return _c.id == _id; });
+				require(cell != all.end(), "machine " + std::to_string(_id) + " is not among the machines");
+				board.click(board.centre(cell->rect));
+				const auto kit = settled();
+				require(kit.machines[static_cast<size_t>(_track)] == _id, "machine " + std::to_string(_id) + " was not put on");
+				return kit;
+			};
+			const auto undo = [&] { board.key(Rml::Input::KI_Z, Rml::Input::KM_META); };
+			const auto redo = [&] { board.key(Rml::Input::KI_Z, Rml::Input::KM_META | Rml::Input::KM_SHIFT); };
+
+			board.key(Rml::Input::KI_ESCAPE, 0);
+			const auto wasOpen = model.trackView(t).open;
+			if(!wasOpen)
+				board.click(rowPoint(t, 8.0f));
+			board.settle(2);
+			const auto knob = model.pages(t).front().sliders.front().param;
+			const auto knobAt = [&] { return static_cast<int>(machine.readKit().params[static_cast<size_t>(t)][static_cast<size_t>(knob)]); };
+			const auto untouched = settled();
+			const auto knobWas = knobAt();
+			dragSlider(pageSlider(t, knob), knobWas > 64 ? -25 : 25);
+			const auto before = settled();
+			require(knobAt() != knobWas, "the slider did not change the sound");
+			const auto after = put(t, chosen.id);
+			requireParameters("a machine put on");
+			require(after.params[static_cast<size_t>(t)] != before.params[static_cast<size_t>(t)], "the machine reset nothing");
+			undo();
+			require(same(settled(), before), "undo did not bring back the machine with its sound");
+			requireParameters("a machine undone");
+			redo();
+			require(same(settled(), after), "redo did not put the machine on again");
+			requireParameters("a machine put on again");
+			// Undo pressed twice without a pause: the machine, then the slider.
+			undo();
+			undo();
+			require(same(settled(), untouched), "two undos did not bring back the machine and the slider");
+			requireParameters("a machine and a slider undone");
+			redo();
+			redo();
+			require(same(settled(), after), "two redos did not put them back");
+			undo();
+			undo();
+			require(same(settled(), untouched), "two more undos did not bring back the machine and the slider");
+
+			// Every machine there is, put on and undone. The MD's control machines move other tracks too, as they come on
+			// and, on a track that had one, as undo puts it back.
+			int tried = 0;
+			board.click(board.centre(model.machineButton(t)));
+			board.settle(1);
+			const auto every = model.machineCells();
+			board.key(Rml::Input::KI_ESCAPE, 0);
+			board.click(board.point(model.width() - 4.0f, model.height() - 4.0f));
+			board.settle(1);
+			require(model.machinesTrack() < 0, "the machines did not close");
+			for(size_t i = 0; i < every.size(); ++i)
+			{
+				const auto id = every[i].id;
+				const auto control = !mm && id >= 112 && id < 128;
+				if(id == own || (!control && i % (mm ? 3 : 9) != 0))
+					continue;
+				const auto on = put(t, id);
+				if(control)
+				{
+					put(t, chosen.id);
+					undo();
+					require(same(settled(), on), "undo did not bring back " + every[i].family + '-' + every[i].name + " and what it controls");
+				}
+				undo();
+				require(same(settled(), untouched), "undo after " + every[i].family + '-' + every[i].name + " left something changed");
+				++tried;
+			}
+			requireParameters("every machine undone");
+			if(!wasOpen)
+				board.click(rowPoint(t, 8.0f));
+			board.settle(2);
+			std::cout << "  " << tried << " machines put on track 1 and undone, the whole kit as it was each time\n";
+		}
+
+		// The colours: a right-click on a track's name opens them; a swatch colours the track, Auto gives it back its own.
+		{
+			const auto t = 1;
+			const auto own = model.trackColour(t);
+			board.rightClick(board.centre(model.machineButton(t)));
+			board.settle(1);
+			require(model.coloursTrack() == t, "a right-click on the name did not open the colours");
+			board.move(board.centre(model.colourCell(4)));
+			board.settle(1);
+			snapshot("_colours");
+			board.click(board.centre(model.colourCell(4)));
+			board.settle(1);
+			require(model.coloursTrack() < 0 && model.trackColour(t) == SequencerModel::paletteColour(4),
+				"the swatch did not colour the track");
+			board.rightClick(board.centre(model.machineButton(t)));
+			board.settle(1);
+			board.click(board.centre(model.colourCell(-1)));
+			board.settle(1);
+			require(model.trackColour(t) == own && model.ownColour(t) == 0, "Auto did not give the track its own colour");
+			std::cout << "  track 2 coloured from its name's right-click, and back to its own\n";
 		}
 
 		// The panel button goes back to the panel.
