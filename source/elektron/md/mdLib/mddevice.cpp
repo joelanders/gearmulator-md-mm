@@ -758,7 +758,8 @@ namespace md
 			// firmware boots or a project state restore is pending, and are refused on any image but the mapped one.
 			MicrocontrollerRamBridgeMemory memory(m_hardware->getUC());
 			m_ramBridge->service(memory, m_hardware->firmwareFingerprint(),
-				m_hardware->isFirmwareMidiReady() && !m_hardware->isProjectStateRestorePending());
+				m_hardware->isFirmwareMidiReady() && !m_hardware->isProjectStateRestorePending(),
+				static_cast<uint32_t>(_samples));
 		}
 		m_hardware->processAudio(_inputs, _outputs,
 			static_cast<uint32_t>(_samples), getExtraLatencySamples());

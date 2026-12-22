@@ -511,40 +511,57 @@ namespace mdJucePlugin
 		return true;
 	}
 
-	void Controller::setTempo(const int _bpmTimes24)
+	template<typename T> void Controller::sendSysexBody(const T& _body) const
 	{
-		const auto body = md::midiProtocol::setTempo(m_model, _bpmTimes24);
 		synthLib::SMidiEvent event(synthLib::MidiEventSource::Editor);
 		event.sysex.push_back(0xf0);
-		event.sysex.insert(event.sysex.end(), body.begin(), body.end());
+		event.sysex.insert(event.sysex.end(), _body.begin(), _body.end());
 		event.sysex.push_back(0xf7);
 		sendMidiEvent(event);
+	}
+
+	void Controller::setTempo(const int _bpmTimes24)
+	{
+		sendSysexBody(md::midiProtocol::setTempo(m_model, _bpmTimes24));
 	}
 
 	void Controller::assignMachine(const int _track, const int _machine)
 	{
 		if(_track < 0 || _track > 15 || _machine < 0 || _machine > 255)
 			return;
-		const auto body = md::midiProtocol::assignMachine(m_model, _track, _machine, false);
-		synthLib::SMidiEvent event(synthLib::MidiEventSource::Editor);
-		event.sysex.push_back(0xf0);
-		event.sysex.insert(event.sysex.end(), body.begin(), body.end());
-		event.sysex.push_back(0xf7);
-		sendMidiEvent(event);
-		// The panel's own copy of the kit follows.
-		requestKitState();
+		sendSysexBody(md::midiProtocol::assignMachine(m_model, _track, _machine, false));
+	}
+
+	void Controller::sendKitParameters(const std::vector<md::automation::ParameterChange>& _values)
+	{
+		for(const auto& value : _values)
+			transmitParameterChange(value);
+		followKitParameters(_values);
+	}
+
+	void Controller::sendLfo(const int _track, const int _setting, const int _value)
+	{
+		sendSysexBody(md::midiProtocol::setLfo(_track, _setting, _value));
+	}
+
+	void Controller::sendEffect(const int _index, const int _value)
+	{
+		sendSysexBody(md::midiProtocol::setEffect(_index, _value));
+	}
+
+	void Controller::followKitParameters(const std::vector<md::automation::ParameterChange>& _values)
+	{
+		if(_values.empty())
+			return;
+		const std::lock_guard synchronizationLock(m_synchronizationLock);
+		applyKitParameters(_values);
 	}
 
 	void Controller::selectPattern(const int _pattern)
 	{
 		if(_pattern < 0 || _pattern > 127)
 			return;
-		const auto body = md::midiProtocol::selectPattern(m_model, _pattern);
-		synthLib::SMidiEvent event(synthLib::MidiEventSource::Editor);
-		event.sysex.push_back(0xf0);
-		event.sysex.insert(event.sysex.end(), body.begin(), body.end());
-		event.sysex.push_back(0xf7);
-		sendMidiEvent(event);
+		sendSysexBody(md::midiProtocol::selectPattern(m_model, _pattern));
 		// The pattern brings its kit, as a SET STATUS from outside does.
 		requestKitState();
 	}

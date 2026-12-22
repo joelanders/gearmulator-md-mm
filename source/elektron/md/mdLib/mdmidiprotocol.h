@@ -48,6 +48,24 @@ namespace md::midiProtocol
 		return { 0x00, 0x20, 0x3c, product, 0x00, 0x61, high, low };
 	}
 
+	// Machinedrum command 0x62 SET LFO PARAM: a track's LFO setting, 0-4 for its track, parameter, two shapes and update
+	// mode, in the kit's order.
+	constexpr SysexBody setLfo(const int _track, const int _setting, const int _value)
+	{
+		const auto address = static_cast<uint8_t>(std::clamp(_track, 0, 15) << 3 | (_setting & 7));
+		return { 0x00, 0x20, 0x3c, 0x02, 0x00, 0x62, address, static_cast<uint8_t>(_value & 0x7f) };
+	}
+
+	// Machinedrum commands 0x5D-0x60: a master effect's parameter, by its place in the kit, which has the gate box
+	// before the rhythm echo, then the EQ and the dynamics.
+	constexpr SysexBody setEffect(const int _index, const int _value)
+	{
+		constexpr uint8_t commands[] = { 0x5e, 0x5d, 0x5f, 0x60 };
+		const auto index = std::clamp(_index, 0, 31);
+		return { 0x00, 0x20, 0x3c, 0x02, 0x00, commands[index / 8], static_cast<uint8_t>(index % 8),
+			static_cast<uint8_t>(_value & 0x7f) };
+	}
+
 	using AssignMachineBody = std::array<uint8_t, 10>;
 
 	// Command 0x5B ASSIGN MACHINE, which rebuilds the track's voice; writing a machine id into the working kit does

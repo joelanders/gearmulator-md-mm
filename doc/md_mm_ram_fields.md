@@ -98,8 +98,14 @@ The trig blocks are at these record offsets: Amp 0x000, Filter 0x030, LFO 0x060,
 
 - A trig placed on the panel sets Amp, Filter, LFO and Note, and writes the step's note. TRIG SELECT
   cycles the type placed: full, then amp, filter or LFO alone, which write no note.
+- With TRIG SELECT on amp, filter or LFO, the trig key on a full trig clears only that block's bit;
+  Note and the note stay. FUNCTION + trig twice makes a trigless trig: the Note bit alone, note 0xff.
+  The board counts any of Amp, Filter, LFO and Note as a trig, and shows one without all three
+  hollow.
 - An off trig (FUNCTION + trig) ends the note before it, and is how the MM sets a note's length.
-- Holding a trig and pressing Right changes its note.
+- Holding a trig and pressing Right changes its note. On a trigless trig or a part placed alone it
+  gives the step a note, and nothing else changes: no Note bit is added to a part alone, and the
+  trigless trig stays trigless. `setNote()` does the same.
 - There is no scale byte. The panel shows the length rounded up to a page, and its scale field sets
   the length to a multiple of 16 without copying anything. The sequencer plays from working copies
   of the length in main RAM (`0x2bda39`, `0x2bda41`, `0x2bda49`, found by the pattern length work).
@@ -135,3 +141,40 @@ Evidence, from `testSysexTempo`, `testSysexMachine` and `testSysexKit`:
   - MD: "TRX UW", then "EFM UW" after LOAD KIT, then "E12 UW" after SET STATUS, then "TRX UW" again
     after LOAD KIT.
   - MM: "SUPERWAVES", then "MACHINE", "PULSES" and "SUPERWAVES" by the same commands.
+
+## The saved kits
+
+The working kit is a copy; SAVE KIT (0x59 `kk`) copies it over the saved one, and choosing a pattern with
+another kit drops what was not saved.
+
+| | MD 1.63 | MM 1.32b |
+|---|---|---|
+| Working kit's data | `0x10000a`, 0x460 bytes | `0x100028`, 0x2ba bytes |
+| Its number | `0x100008` | `0x100023` |
+| Saved kits, one after another | `0x1008ca`, 64 of them | `0x10059c`, 128 of them |
+| A pattern's kit number, in its record | `+0x94` | `+0x426` |
+
+- For all 128 factory patterns on both machines the working kit is byte for byte the saved one once
+  the pattern has loaded, and still is after playing. An empty MD kit is the exception: it gets the
+  name "NEW KIT" as it loads.
+- The number and the data change together: within one 16-sample slice at 48 kit changes on each
+  machine, stopped and playing.
+- `RamBridge::saveKit()` copies the working kit over the saved one between machine slices, once the
+  two have been still for 50 ms. It leaves the bytes SAVE KIT leaves there (`testSaveKit`). It is not
+  sent as SysEx because that names a kit number, and by the time it arrives a playing machine may
+  have loaded another kit, which would then be saved over the first.
+
+## What ASSIGN MACHINE moves, and putting it back
+
+- Without its init flag it resets the track's synthesis page and nothing else, except for three of the
+  MD's control machines: CTR-AL also resets where the track's LFO points and can set other tracks' first
+  parameter, CTR-8P sets parameters of the track's effects page, and CTR-RE can set the echo time. All
+  of it is in the kit together with the new id.
+- The old machine by ASSIGN MACHINE, then each parameter by its controller, brings the kit back byte for
+  byte: 1452 tries on the MM. On the MD what the control machines moved has to be sent too.
+- MD: the LFO settings are at `+0x1ea` in the working kit, 36 bytes a track (track, parameter, two shapes,
+  update mode, then its state), set by 0x62 `(track << 3 | setting) value`. The master effects are at
+  `+0x42a`, eight bytes each: gate box (0x5E `param value`), rhythm echo (0x5D), EQ (0x5F), dynamics (0x60).
+- Putting CTR-AL or CTR-8P back on a track moves what it controls again, so the board compares the kit
+  afterwards and sends what still differs.
+- 0x53 KIT REQUEST answers with the saved kit, not the working one, so it does not show any of this.

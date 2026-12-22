@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <utility>
 
 namespace mdJucePlugin
 {
@@ -97,6 +99,17 @@ namespace mdJucePlugin
 			stroke(_g, p, 1.5f);
 		}
 
+		// A track's fold, filled as Live's: pointing right when closed, down when open.
+		void foldTriangle(juce::Graphics& _g, const float _cx, const float _cy, const bool _open)
+		{
+			juce::Path p;
+			if(_open)
+				p.addTriangle(_cx - 4.0f, _cy - 2.5f, _cx + 4.0f, _cy - 2.5f, _cx, _cy + 3.0f);
+			else
+				p.addTriangle(_cx - 2.5f, _cy - 4.0f, _cx - 2.5f, _cy + 4.0f, _cx + 3.0f, _cy);
+			_g.fillPath(p);
+		}
+
 		// A launch triangle, pointing right, _h tall.
 		void triangle(juce::Graphics& _g, const float _cx, const float _cy, const float _h)
 		{
@@ -105,7 +118,7 @@ namespace mdJucePlugin
 			_g.fillPath(p);
 		}
 
-		// The button that opens a track's choice of lanes and pages: two sliders.
+		// The button that opens a track's choice of marks and lanes: two sliders.
 		void sliders(juce::Graphics& _g, const float _cx, const float _cy)
 		{
 			juce::Path p;
@@ -147,6 +160,43 @@ namespace mdJucePlugin
 			_g.strokePath(p, juce::PathStrokeType(1.5f));
 		}
 
+		// The menu's icon for the marks, in a 12 dp square: their rows.
+		void marksIcon(juce::Graphics& _g, const float _x, const float _y)
+		{
+			for(int k = 0; k < 3; ++k)
+				_g.fillRect(_x + 0.5f, _y + 2.5f + 3.0f * static_cast<float>(k), 11.0f, 1.5f);
+		}
+
+		// The text typed into a field as tenths: digits, and at most one point with one digit after it counted.
+		std::optional<int> tenthsOf(const std::string& _text)
+		{
+			int whole = 0;
+			int tenth = 0;
+			auto point = false;
+			auto digits = false;
+			auto after = 0;
+			for(const auto c : _text)
+			{
+				if(c == '.')
+				{
+					if(point)
+						return std::nullopt;
+					point = true;
+					continue;
+				}
+				if(c < '0' || c > '9')
+					return std::nullopt;
+				digits = true;
+				if(!point)
+					whole = whole * 10 + (c - '0');
+				else if(after++ == 0)
+					tenth = c - '0';
+			}
+			if(!digits)
+				return std::nullopt;
+			return whole * 10 + tenth;
+		}
+
 		// A size the skin gave the body, in dp: its own property where it is in dp, else its laid-out size.
 		float bodyDp(Rml::Element& _body, const Rml::PropertyId _id)
 		{
@@ -162,6 +212,8 @@ namespace mdJucePlugin
 		{
 			if(_a.pattern != _b.pattern || _a.length != _b.length || _a.trigs != _b.trigs || _a.notes != _b.notes
 				|| _a.rowCount != _b.rowCount || _a.kit.name != _b.kit.name || _a.kit.machines != _b.kit.machines
+				|| _a.kit.number != _b.kit.number || _a.kit.unsaved != _b.kit.unsaved
+				|| _a.kit.lfos != _b.kit.lfos || _a.kit.effects != _b.kit.effects
 				|| _a.kit.params != _b.kit.params || _a.mutes != _b.mutes || _a.flags != _b.flags
 				|| _a.flagsAll != _b.flagsAll || _a.flagsAllOn != _b.flagsAllOn || _a.accentAmount != _b.accentAmount
 				|| _a.swing != _b.swing || _a.tempoMultiplier != _b.tempoMultiplier || _a.scale != _b.scale
@@ -179,6 +231,8 @@ namespace mdJucePlugin
 
 		// The firmware moves its clock byte only while playing; a step is at most half a second at 30 BPM.
 		constexpr double g_playingTimeoutMilliseconds = 700.0;
+		// After Stop the clock may move once more before the machine takes it; moving on past this, it did not stop.
+		constexpr double g_stopMilliseconds = 200.0;
 		// RmlUi's wheel unit, in pixels.
 		constexpr float g_wheelUnit = 80.0f;
 
@@ -197,6 +251,8 @@ namespace mdJucePlugin
 		constexpr uint32_t g_laneEdge = 0x0f1012;	// between a track's row and its lanes, and between lanes
 		constexpr uint32_t g_button = 0x2d3137;
 		constexpr uint32_t g_well = 0x17191c;
+		constexpr uint32_t g_wellEdge = 0x33373e;
+		constexpr uint32_t g_wellEdgeHot = 0x4f5560;
 		constexpr uint32_t g_tabOn = 0x34383f;
 		constexpr uint32_t g_bright = 0xe4e7eb;
 		constexpr uint32_t g_text = 0xd9dde2;
@@ -211,7 +267,6 @@ namespace mdJucePlugin
 		constexpr uint32_t g_sliderWell = 0x25282d;
 		constexpr uint32_t g_sliderWellHot = 0x2b2e34;
 		constexpr uint32_t g_sliderFill = 0x3d424a;
-		constexpr uint32_t g_sliderFillHot = 0x484e57;
 		constexpr uint32_t g_white = 0xf1f3f5;
 		constexpr uint32_t g_menu = 0x23262b;
 		constexpr uint32_t g_menuEdge = 0x30343b;
@@ -227,7 +282,15 @@ namespace mdJucePlugin
 		// machine takes a pattern at once then.
 		constexpr double g_blinkMilliseconds = 300.0;
 		constexpr double g_cueTimeoutMilliseconds = 1500.0;
-		constexpr double g_muteTimeoutMilliseconds = 1000.0;
+		// Machine time from the first view after mutes were sent: they have all arrived; and what is not taken by then
+		// was refused, or changed on the machine's panel meanwhile.
+		constexpr uint64_t g_mutesArriveSamples = md::g_samplerate / 4;
+		constexpr uint64_t g_mutesRefusedSamples = md::g_samplerate;
+		// Settings sent have reached the kit after so long, whatever the host's block size; what still differs is sent
+		// again, a few times at most.
+		constexpr double g_kitSettleMilliseconds = 120.0;
+		constexpr double g_machineTimeoutMilliseconds = 1500.0;
+		constexpr int g_kitRepairs = 5;
 	}
 
 	SequencerView::SequencerView(const md::MachineModel _model, Rml::Element& _body, Press _press, Close _close,
@@ -321,8 +384,13 @@ namespace mdJucePlugin
 
 	SequencerView::~SequencerView()
 	{
+		// Nobody changes a sound by hand without the window, so nothing is saved by itself then either: the host's
+		// automation would be all there is to save.
 		if(const auto bridge = m_bridge.lock())
+		{
 			bridge->watchPattern(md::RamBridge::g_watchNone);
+			bridge->setAutoSaveKit(false);
+		}
 	}
 
 	void SequencerView::setOpen(const bool _open)
@@ -330,8 +398,14 @@ namespace mdJucePlugin
 		if(!_open)
 		{
 			onMouseUp(false);
+			m_typing.reset();
+			if(m_machineCheck)
+				m_machineCheck->restored.undone = false;
 			m_model.closeMenu();
 			m_model.closePatterns();
+			m_model.closeSpeeds();
+			m_model.closeMachines();
+			m_model.closeColours();
 		}
 		m_open = _open;
 		const auto bridge = m_bridge.lock();
@@ -359,6 +433,9 @@ namespace mdJucePlugin
 	{
 		m_bridge = _bridge;
 		showOpenButton(!m_open && _bridge && _bridge->isAvailable());
+		// With the board closed too, for the panel's knobs.
+		if(_bridge)
+			_bridge->setAutoSaveKit(m_model.autoSaveKit());
 		if(!m_open || !_bridge)
 			return;
 
@@ -373,17 +450,25 @@ namespace mdJucePlugin
 		if(play.clock != m_lastClock)
 		{
 			m_lastClock = play.clock;
-			m_lastClockChange = _nowMilliseconds;
+			if(_nowMilliseconds >= m_stopUntil)
+			{
+				m_lastClockChange = _nowMilliseconds;
+				m_playAsked = false;
+			}
 		}
+		// Asked to play, it counts as playing at once, and stops counting if the clock never moves. The playhead waits
+		// for the clock.
 		const bool playing = _nowMilliseconds - m_lastClockChange < g_playingTimeoutMilliseconds;
 		const auto before = m_model.playStep();
-		m_model.setStep(play.step, playing);
-		changed |= m_model.playStep() != before;
+		const auto wasPlaying = m_model.playing();
+		m_model.setStep(m_playAsked ? -1 : play.step, playing);
+		changed |= m_model.playStep() != before || playing != wasPlaying;
 
 		// Only the pattern shown: just after another is chosen the bridge still has the last one.
 		if(_bridge->latestPattern(m_latest) && m_latest.block != m_lastBlock && m_model.wants(m_latest))
 		{
 			m_lastBlock = m_latest.block;
+			m_viewSamples = m_latest.samples;
 			if(!sameContent(m_latest, m_model.view()))
 			{
 				m_model.setView(m_latest);
@@ -391,30 +476,11 @@ namespace mdJucePlugin
 			}
 		}
 
-		// Mutes and solos reach the machine as its own mutes; what it does not take within a second, it keeps.
+		if(m_machineCheck)
+			checkMachine(_nowMilliseconds);
+
 		if(m_model.hasView())
-		{
-			const auto machine = m_model.view().mutes;
-			if(m_commandedMutes < 0)
-				m_commandedMutes = machine;
-			const auto wanted = m_model.wantedMutes();
-			if(wanted != m_commandedMutes)
-			{
-				bool sent = true;
-				for(int t = 0; t < m_model.tracks(); ++t)
-					if((wanted ^ m_commandedMutes) >> t & 1)
-						sent = m_setMute && m_setMute(t, (wanted >> t & 1) != 0) && sent;
-				m_commandedMutes = wanted;
-				m_mutesSentAt = sent ? _nowMilliseconds : -1e9;
-			}
-			else if(m_model.mutesPending() && _nowMilliseconds - m_mutesSentAt > g_muteTimeoutMilliseconds)
-			{
-				m_model.settleMutes();
-				changed = true;
-			}
-			if(!m_model.mutesPending())
-				m_commandedMutes = machine;
-		}
+			changed |= tickMutes();
 		if(m_lockFlash && juce::Time::getMillisecondCounterHiRes() >= m_lockFlashUntil)
 		{
 			m_lockFlash = false;
@@ -422,6 +488,46 @@ namespace mdJucePlugin
 		}
 		if(changed)
 			repaint();
+	}
+
+	bool SequencerView::tickMutes()
+	{
+		// Mutes and solos reach the machine as its own mutes. Those on the way show one after the other, so what it has
+		// says nothing until it has run for a while since the last was sent; what it has not taken by then, it keeps.
+		const auto machine = m_model.view().mutes;
+		if(!m_model.mutesPending())
+		{
+			m_commandedMutes = machine;
+			return false;
+		}
+		const auto wanted = m_model.wantedMutes();
+		if(m_commandedMutes < 0)
+			m_commandedMutes = machine;
+		if(wanted != m_commandedMutes)
+		{
+			bool sent = true;
+			for(int t = 0; t < m_model.tracks(); ++t)
+				if((wanted ^ m_commandedMutes) >> t & 1)
+					sent = m_setMute && m_setMute(t, (wanted >> t & 1) != 0) && sent;
+			m_commandedMutes = wanted;
+			m_mutesSentBlock = m_lastBlock;
+			m_mutesSince.reset();
+			if(sent)
+				return false;
+		}
+		else
+		{
+			// Counted from the first view after they were sent: the one before may be old, if the board was closed.
+			if(!m_mutesSince && m_lastBlock != m_mutesSentBlock)
+				m_mutesSince = m_viewSamples;
+			if(!m_mutesSince)
+				return false;
+			const auto ran = m_viewSamples - *m_mutesSince;
+			if(ran < (machine == wanted ? g_mutesArriveSamples : g_mutesRefusedSamples))
+				return false;
+		}
+		m_model.settleMutes();
+		return true;
 	}
 
 	void SequencerView::repaint()
@@ -483,7 +589,9 @@ namespace mdJucePlugin
 		}
 		paintMenu(_g);
 		paintPatterns(_g);
+		paintSpeeds(_g);
 		paintMachines(_g);
+		paintColours(_g);
 	}
 
 	void SequencerView::paintTopBar(juce::Graphics& _g) const
@@ -519,15 +627,6 @@ namespace mdJucePlugin
 		paintPatternsBar(_g);
 		paintValueBoxes(_g);
 
-		// Song and pattern: only the pattern view exists so far.
-		const auto tx = m.tabsX();
-		_g.setColour(rgb(g_well));
-		_g.fillRoundedRectangle(tx, 10.0f, 118.0f, 24.0f, 4.0f);
-		text(_g, "Song", {tx + 2, 12, 48, 20}, 13.0f, rgb(g_off), juce::Justification::centred);
-		_g.setColour(rgb(g_tabOn));
-		_g.fillRoundedRectangle(tx + 52, 12.0f, 64.0f, 20.0f, 3.0f);
-		text(_g, "Pattern", {tx + 52, 12, 64, 20}, 13.0f, rgb(g_bright), juce::Justification::centred);
-
 		const auto panel = rect(m.panelButton());
 		_g.setColour(rgb(g_button));
 		_g.fillRoundedRectangle(panel, 4.0f);
@@ -546,28 +645,48 @@ namespace mdJucePlugin
 		historyButton(m.undoButton(), m.canUndo(), hover.kind == HitKind::UndoButton, false);
 		historyButton(m.redoButton(), m.canRedo(), hover.kind == HitKind::RedoButton, true);
 
-		// The lock budget.
+		// The kit, one button in two: saves it, dimmed with nothing to save, and the switch that has it saved by itself.
+		const auto save = rect(m.saveKitButton());
+		const auto side = rect(m.autoSaveButton());
+		_g.setColour(rgb(g_button));
+		_g.fillRoundedRectangle(save.getUnion(side), 4.0f);
+		if(m.autoSaveKit())
+		{
+			juce::Path p;
+			p.addRoundedRectangle(side.getX(), side.getY(), side.getWidth(), side.getHeight(), 4.0f, 4.0f, false, true,
+				false, true);
+			_g.setColour(rgb(g_tabOn));
+			_g.fillPath(p);
+		}
+		_g.setColour(rgb(g_bar));
+		_g.fillRect(save.getRight(), save.getY(), side.getX() - save.getRight(), save.getHeight());
+		text(_g, "Save kit", save, 13.0f, rgb(!m.kitUnsaved() ? g_off : hover.kind == HitKind::SaveKit ? g_white : g_bright),
+			juce::Justification::centred);
+		text(_g, "Auto", side, 13.0f, rgb(m.autoSaveKit() || hover.kind == HitKind::AutoSave ? g_bright : g_label),
+			juce::Justification::centred);
+
+		// The lock budget, after the values.
 		if(m.hasView())
 		{
 			const auto used = m.lockCount();
 			const auto limit = m.lockLimit();
-			textAt(_g, std::to_string(used) + " of " + std::to_string(limit) + " locks", panel.getX() - 16.0f,
+			textAt(_g, std::to_string(used) + " of " + std::to_string(limit) + " locks", m.locksX(),
 				Model::g_topBar / 2 + 4.0f, 11.5f,
-				rgb(used >= limit || m_lockFlash ? g_full : used > limit - 8 ? g_bright : g_dim), Align::Right);
+				rgb(used >= limit || m_lockFlash ? g_full : used > limit - 8 ? g_bright : g_dim));
 		}
 	}
 
 	void SequencerView::paintRuler(juce::Graphics& _g) const
 	{
-		// The row for every track: its arrow opens or closes them all, its sliders icon chooses lanes for all and
-		// its toggles show pages on all. Then step numbers.
+		// The row for every track: its triangle opens or closes them all, its sliders icon opens the menu for all. Then
+		// step numbers.
 		const auto& m = m_model;
 		const auto& hover = m.hover();
 		const auto baseline = Model::g_topBar + 18.7f;
 		const auto cy = Model::g_topBar + Model::g_ruler / 2;
 		const auto hot = [&](const HitKind _kind) { return hover.kind == _kind && hover.track < 0; };
-		_g.setColour(rgb(hot(HitKind::Fold) ? g_bright : m.allOpen() ? g_soft : g_dim));
-		chevron(_g, 8.0f, cy, m.allOpen());
+		_g.setColour(rgb(hot(HitKind::Fold) ? g_bright : g_label));
+		foldTriangle(_g, 8.0f, cy, m.allOpen());
 		// The kit, over the tracks' machines.
 		if(m.hasView())
 		{
@@ -587,7 +706,23 @@ namespace mdJucePlugin
 			Align::Right);
 		_g.setColour(rgb(hot(HitKind::Choice) || allMenu ? g_bright : g_dim));
 		sliders(_g, m.choiceX(), cy);
-		paintPageToggles(_g, -1);
+
+		// Over the pages' column, a tab per page: the lit ones show on every open track.
+		const auto groups = m.groups();
+		for(int g = 0; g < static_cast<int>(groups.size()); ++g)
+		{
+			const auto r = rect(m.pageTab(g));
+			const auto on = m.showsPage(g);
+			const auto tabHot = hover.kind == HitKind::PageTab && hover.group == g;
+			if(on || tabHot)
+			{
+				_g.setColour(rgb(on ? g_tabOn : g_button));
+				_g.fillRoundedRectangle(r, 3.0f);
+			}
+			textAt(_g, groups[static_cast<size_t>(g)].name, r.getCentreX(), r.getCentreY() + 4.0f, 11.5f,
+				rgb(on || tabHot ? g_bright : g_label), Align::Centre);
+		}
+
 		const auto sw = m.stepWidth();
 		const auto every = sw >= 16.0f ? 1 : sw >= 8.0f ? 2 : 4;
 		for(int k = 0; k < m.steps(); ++k)
@@ -638,8 +773,10 @@ namespace mdJucePlugin
 			_g.fillRect(0.0f, y, m.timelineWidth(), item.h);
 			bands(y, item.h, g_laneA, g_laneB);
 		}
-		_g.setColour(juce::Colours::white.withAlpha(0.03f));
-		for(const auto t : m.linked())
+		// Every other track is a lighter grey across the board, so a track can be followed from its name to its sliders
+		// when it has no trigs.
+		_g.setColour(juce::Colours::white.withAlpha(0.045f));
+		for(int t = 0; t < m.tracks(); t += 2)
 			_g.fillRect(0.0f, m.rowTop(t), w, m.trackBottom(t) - m.rowTop(t));
 
 		// Faint lines between steps, on rows and lanes, so each cell reads on its own (what is left under a track whose
@@ -673,14 +810,13 @@ namespace mdJucePlugin
 			_g.fillRect(m.stepX(playStep), top, sw, bottom - top);
 		}
 
-		// Tracks: arrow, number, machine, trig cells (in the track's colour while selected), and the choice's sliders.
+		// Tracks: arrow, number, machine, trig cells in the track's colour, and the choice's sliders.
 		for(int t = 0; t < m.tracks(); ++t)
 		{
 			const auto yt = m.rowTop(t);
 			if(yt > m.height() || m.trackBottom(t) < m.rowsTop())
 				continue;
 			const auto cy = yt + rh / 2;
-			const auto linked = m.isLinked(t);
 			const auto colour = rgb(m.trackColour(t));
 			const auto open = m.trackView(t).open;
 			const auto mine = hover.track == t && hover.kind != HitKind::MenuInside && hover.kind != HitKind::MenuToggle;
@@ -690,8 +826,8 @@ namespace mdJucePlugin
 				|| std::find(menuTracks.begin(), menuTracks.end(), t) != menuTracks.end();
 
 			const auto silent = m.silent(t);
-			_g.setColour(rgb(mine && hover.kind == HitKind::Fold ? g_bright : open ? g_soft : g_dim));
-			chevron(_g, 8.0f, cy, open);
+			_g.setColour(rgb(mine && hover.kind == HitKind::Fold ? g_bright : g_label));
+			foldTriangle(_g, 8.0f, cy, open);
 
 			// Mute and solo, as on a track in Live.
 			const auto button = [&](const Model::Rect& _r, const char* _label, const bool _on, const uint32_t _onColour,
@@ -706,60 +842,57 @@ namespace mdJucePlugin
 			button(m.muteRect(t), "M", m.muted(t), g_muteOn, mine && hover.kind == HitKind::Mute);
 			button(m.soloRect(t), "S", m.soloed(t), g_soloOn, mine && hover.kind == HitKind::Solo);
 
-			paintPageToggles(_g, t);
 			if(open || rowHot || choiceHot)
 			{
 				_g.setColour(rgb(choiceHot ? g_bright : g_dim));
 				sliders(_g, m.choiceX(), cy);
 			}
-			textAt(_g, std::to_string(t + 1), 15.0f, cy + 3.8f, 10.5f, rgb(g_dim));
+			textAt(_g, std::to_string(t + 1), 18.5f, cy + 3.6f, 10.0f, rgb(g_dim), Align::Centre);
+			// The name is a button, filled in the track's colour as a track's title is in Live: the machines open from it,
+			// and its colours from a right-click. A silent track's name and trigs are dimmed.
+			const auto b = rect(m.machineButton(t));
+			const auto buttonHot = (mine && hover.kind == HitKind::Machine) || m.machinesTrack() == t
+				|| m.coloursTrack() == t;
+			_g.setColour(colour.withAlpha((buttonHot ? 0.56f : 0.42f) * (silent ? 0.45f : 1.0f)));
+			_g.fillRoundedRectangle(b, 3.0f);
+			_g.setColour(rgb(g_bright, silent ? 0.45f : 1.0f));
+			chevron(_g, b.getRight() - 7.5f, b.getCentreY(), true);
 			// Long machine names (SWAVE-PULS) get a smaller size rather than an ellipsis.
 			const auto name = utf8(m.trackName(t));
 			auto size = 12.0f;
-			while(size > 9.0f && juce::Font(size).getStringWidthFloat(name) > x0 - 47)
+			while(size > 8.5f && juce::Font(size).getStringWidthFloat(name) > b.getWidth() - 5.0f - 13.0f)
 				size -= 0.5f;
-			// The machines open from the arrow after the name, shown with the row's other controls.
-			const auto machinesHere = m.machinesTrack() == t;
-			const auto arrowHot = mine && hover.kind == HitKind::Machine;
-			if(open || rowHot || machinesHere || arrowHot)
-			{
-				const auto a = m.machineArrow(t);
-				_g.setColour(rgb(arrowHot || machinesHere ? g_bright : g_dim));
-				chevron(_g, a.x + a.w / 2, a.y + a.h / 2, true);
-			}
-			// A silent track's name and trigs are dimmed.
-			const auto nameColour = linked ? colour : rgb(nameHot ? g_bright : g_soft);
-			textAt(_g, m.trackName(t), 30.0f, cy + 4.3f, size, silent ? nameColour.withMultipliedAlpha(0.45f) : nameColour);
+			textAt(_g, m.trackName(t), b.getX() + 5.0f, cy + 4.3f, size, rgb(g_white, silent ? 0.45f : 1.0f));
 
+			// Trig cells, in the track's colour and white while picked, as everything picked on the board is. What a trig
+			// carries shows in the track's lanes and mark rows, not on its cell. On the MM a trig that starts only some of
+			// amp, filter and LFO, or none, is hollow; its rows show which.
 			for(int s = 0; s < steps; ++s)
 			{
 				if(!m.trig(t, s))
 					continue;
 				const auto r = rect(m.trigRect(t, s));
 				const auto picked = m.isPicked(t, s);
-				const auto lockedHere = m.locked(t, s);
+				const auto partial = m.partial(t, s);
 				const auto radius = std::min(3.0f, r.getWidth() / 2);
 				const auto dim = silent ? 0.4f : 1.0f;
-				if(linked)
-					_g.setColour(colour.withAlpha((picked ? 0.9f : lockedHere ? 0.6f : 0.38f) * dim));
-				else
-					_g.setColour(rgb(g_grey, 0.32f * dim));
-				_g.fillRoundedRectangle(r, radius);
-				if(lockedHere && !linked && r.getWidth() > 12.0f)
+				if(partial)
 				{
-					_g.setColour(rgb(0xe8eaed, 0.75f));
-					circle(_g, r.getRight() - 6.0f, yt + std::min(10.0f, rh / 2), 2.2f);
+					_g.setColour(picked ? rgb(g_white, 0.16f * dim) : colour.withAlpha(0.14f * dim));
+					_g.fillRoundedRectangle(r, radius);
+					_g.setColour(picked ? rgb(g_white, 0.95f * dim) : colour.withAlpha(0.85f * dim));
+					_g.drawRoundedRectangle(r.reduced(0.6f), radius, picked ? 1.25f : 1.2f);
 				}
-				if(picked)
+				else
 				{
-					_g.setColour(colour);
-					_g.drawRoundedRectangle(r.reduced(0.6f), radius, 1.25f);
+					_g.setColour(picked ? rgb(g_white, 0.92f * dim) : colour.withAlpha(0.55f * dim));
+					_g.fillRoundedRectangle(r, radius);
 				}
 			}
 		}
 
 		// Where a paste goes, once there is something to paste; and where a moved selection would land.
-		if(const auto& c = m.cursor(); c && m.hasClipboard() && !m.movePreview())
+		if(const auto c = m.pasteAt(); c && !m.movePreview())
 		{
 			_g.setColour(rgb(g_soft, 0.55f));
 			_g.drawRoundedRectangle(rect(m.cell(c->track, c->step)).reduced(1.0f), 2.0f, 1.0f);
@@ -784,60 +917,134 @@ namespace mdJucePlugin
 		}
 	}
 
-	void SequencerView::paintPageToggles(juce::Graphics& _g, const int _track) const
-	{
-		// A letter per group, lit where the page shows, dimmed where not; none where the machine has nothing in the
-		// group. The ruler's show what every track shows: lit where all do, half lit where some do.
-		const auto& m = m_model;
-		const auto& hover = m.hover();
-		const auto groups = m.groups();
-		for(int g = 0; g <= m.marksGroup(); ++g)
-		{
-			const auto r = rect(m.pageToggleRect(_track, g));
-			auto has = false;
-			for(int t = 0; t < m.tracks() && !has; ++t)
-				has = (_track < 0 || t == _track) && m.hasGroup(t, g);
-			const auto on = has && m.showsPage(_track, g);
-			const auto some = has && !on && _track < 0 && m.showsPageSomewhere(g);
-			const auto hot = has && hover.kind == HitKind::Page && hover.track == _track && hover.group == g;
-			_g.setColour(rgb(on ? 0x5a616b : some ? 0x3e434b : g_button, has ? 1.0f : 0.4f));
-			_g.fillRoundedRectangle(r, 1.5f);
-			if(has)
-				textAt(_g, g == m.marksGroup() ? std::string("M") : Model::pageLetter(groups[static_cast<size_t>(g)].name),
-					r.getCentreX(),
-					r.getBottom() - std::max(1.5f, (r.getHeight() - 6.0f) / 2), std::min(7.5f, r.getHeight()),
-					rgb(on ? g_white : hot ? g_bright : some ? g_label : g_faint), Align::Centre);
-		}
-	}
-
 	void SequencerView::paintValueBoxes(juce::Graphics& _g) const
 	{
-		// The pattern's speed (a click takes the next), swing and accent, and the tempo: a drag up or down sets them.
+		// The pattern's speed, a button that opens the speeds; its swing and accent, and the machine's tempo, fields.
 		const auto& m = m_model;
 		if(!m.hasView())
 			return;
 		const auto& hover = m.hover();
-		const auto box = [&](const Model::Rect& _r, const HitKind _kind, const std::string& _text)
-		{
-			if(_r.w <= 0)
-				return;
-			const auto hot = hover.kind == _kind || (m_gesture == Gesture::Value && m_valueKind == _kind);
-			_g.setColour(rgb(hot ? g_tabOn : g_well));
-			_g.fillRoundedRectangle(rect(_r), 4.0f);
-			text(_g, _text, rect(_r), 12.5f, rgb(hot ? g_bright : g_text), juce::Justification::centred);
-		};
+		const auto speed = rect(m.speedBox());
+		const auto speedHot = hover.kind == HitKind::Speed || m.speedsOpen();
+		_g.setColour(rgb(speedHot ? g_tabOn : g_button));
+		_g.fillRoundedRectangle(speed, 4.0f);
+		text(_g, Model::speedName(m.speed()), speed.withTrimmedLeft(9.0f), 12.5f, rgb(g_bright));
+		_g.setColour(rgb(speedHot ? g_bright : g_label));
+		chevron(_g, speed.getRight() - 11.0f, speed.getCentreY(), true);
+
 		const auto dragging = [&](const HitKind _kind, const int _value)
 		{
 			return m_gesture == Gesture::Value && m_valueKind == _kind ? m_valueSent : _value;
 		};
-		box(m.speedBox(), HitKind::Speed, Model::speedName(m.speed()));
-		box(m.swingBox(), HitKind::Swing, "Swing " + std::to_string(dragging(HitKind::Swing, m.swing())) + "%");
-		box(m.accentBox(), HitKind::Accent, "Accent " + std::to_string(dragging(HitKind::Accent, m.accent())));
+		paintField(_g, m.swingBox(), HitKind::Swing, "Swing ", std::to_string(dragging(HitKind::Swing, m.swing())) + "%",
+			false);
+		paintField(_g, m.accentBox(), HitKind::Accent, "Accent ", std::to_string(dragging(HitKind::Accent, m.accent())),
+			false);
 		// The tempo in tenths of a bpm while dragged; the machine keeps it in 24ths.
 		const auto tenths = m_gesture == Gesture::Value && m_valueKind == HitKind::Tempo ? m_valueSent
 			: (m.tempo() * 10 + 12) / 24;
 		if(m.tempo() > 0)
-			box(m.tempoBox(), HitKind::Tempo, std::to_string(tenths / 10) + '.' + std::to_string(tenths % 10) + " bpm");
+			paintField(_g, m.tempoBox(), HitKind::Tempo, " bpm", std::to_string(tenths / 10) + '.'
+				+ std::to_string(tenths % 10), true);
+	}
+
+	void SequencerView::paintField(juce::Graphics& _g, const Model::Rect& _r, const HitKind _kind,
+		const std::string& _label, const std::string& _value, const bool _valueFirst) const
+	{
+		// A field, sunk into the bar where buttons stand out of it: a drag up or down sets its value, a double-click
+		// types one. The value bright, what it is greyed.
+		if(_r.empty())
+			return;
+		const auto r = rect(_r);
+		const auto typing = m_typing && m_typing->kind == _kind;
+		const auto dragged = (m_gesture == Gesture::Value && m_valueKind == _kind)
+			|| (m_gesture == Gesture::Length && _kind == HitKind::Length);
+		const auto hot = typing || dragged || m_model.hover().kind == _kind;
+		_g.setColour(rgb(g_well));
+		_g.fillRoundedRectangle(r, 4.0f);
+		_g.setColour(rgb(hot ? g_wellEdgeHot : g_wellEdge));
+		_g.drawRoundedRectangle(r.reduced(0.5f), 4.0f, 1.0f);
+
+		constexpr float size = 12.5f;
+		const juce::Font font(size);
+		const auto baseline = r.getCentreY() + 4.5f;
+		if(typing)
+		{
+			// What is typed, and the caret after it.
+			const auto x = r.getX() + 8.0f;
+			textAt(_g, m_typing->text, x, baseline, size, rgb(g_white));
+			_g.setColour(rgb(g_white));
+			_g.fillRect(x + font.getStringWidthFloat(utf8(m_typing->text)) + 1.0f, r.getY() + 5.0f, 1.0f, r.getHeight() - 10.0f);
+			return;
+		}
+		const auto& first = _valueFirst ? _value : _label;
+		const auto& second = _valueFirst ? _label : _value;
+		const auto w1 = font.getStringWidthFloat(utf8(first));
+		const auto w2 = font.getStringWidthFloat(utf8(second));
+		const auto x = r.getCentreX() - (w1 + w2) / 2;
+		textAt(_g, first, x, baseline, size, rgb(_valueFirst ? g_bright : g_caption));
+		textAt(_g, second, x + w1, baseline, size, rgb(_valueFirst ? g_caption : g_bright));
+	}
+
+	void SequencerView::paintSpeeds(juce::Graphics& _g) const
+	{
+		const auto& m = m_model;
+		if(!m.speedsOpen())
+			return;
+		const auto r = rect(m.speedsRect());
+		juce::DropShadow(juce::Colours::black.withAlpha(0.5f), 28, {0, 10}).drawForRectangle(_g, r.toNearestInt());
+		_g.setColour(rgb(g_menu));
+		_g.fillRoundedRectangle(r, 6.0f);
+		_g.setColour(rgb(g_menuEdge));
+		_g.drawRoundedRectangle(r.reduced(0.5f), 6.0f, 1.0f);
+		const auto& hover = m.hover();
+		for(int k = 0; k < m.speeds(); ++k)
+		{
+			const auto cell = rect(m.speedCell(k));
+			const auto current = k == m.speed();
+			const auto hot = hover.kind == HitKind::SpeedCell && hover.param == k;
+			if(current || hot)
+			{
+				_g.setColour(rgb(current ? g_toggleOn : g_menuHover));
+				_g.fillRoundedRectangle(cell, 3.0f);
+			}
+			text(_g, Model::speedName(k), cell.withTrimmedLeft(8.0f), 12.5f, rgb(current || hot ? g_white : g_text));
+		}
+	}
+
+	void SequencerView::paintColours(juce::Graphics& _g) const
+	{
+		// A track's colours: Auto, the track's own by its place, then the palette; the one it has outlined.
+		const auto& m = m_model;
+		const auto t = m.coloursTrack();
+		if(t < 0)
+			return;
+		const auto r = rect(m.coloursRect());
+		juce::DropShadow(juce::Colours::black.withAlpha(0.5f), 28, {0, 10}).drawForRectangle(_g, r.toNearestInt());
+		_g.setColour(rgb(g_menu));
+		_g.fillRoundedRectangle(r, 6.0f);
+		_g.setColour(rgb(g_menuEdge));
+		_g.drawRoundedRectangle(r.reduced(0.5f), 6.0f, 1.0f);
+		const auto& hover = m.hover();
+		const auto own = m.ownColour(t);
+		const auto swatch = [&](const int _index, const uint32_t _colour, const bool _on)
+		{
+			const auto c = rect(m.colourCell(_index));
+			const auto hot = hover.kind == HitKind::ColourCell && hover.param == _index;
+			_g.setColour(rgb(_colour));
+			_g.fillRoundedRectangle(c, 3.0f);
+			if(_on || hot)
+			{
+				_g.setColour(rgb(_on ? g_white : g_label));
+				_g.drawRoundedRectangle(c.expanded(2.0f), 4.5f, 1.3f);
+			}
+			return hot;
+		};
+		const auto autoHot = swatch(-1, m.autoColour(t), own == 0);
+		const auto a = rect(m.colourCell(-1));
+		textAt(_g, "Auto", a.getRight() + 8.0f, a.getCentreY() + 4.0f, 12.0f, rgb(autoHot ? g_bright : g_text));
+		for(int i = 0; i < Model::g_colours; ++i)
+			swatch(i, Model::paletteColour(i), own == Model::paletteColour(i));
 	}
 
 	void SequencerView::paintMachines(juce::Graphics& _g) const
@@ -887,11 +1094,11 @@ namespace mdJucePlugin
 
 	void SequencerView::paintMarks(juce::Graphics& _g) const
 	{
-		// An open track's marks: a row of steps for each, lit in the track's colour; on the MD, with its switch on, in
-		// grey, the pattern's steps that play for every track.
+		// An open track's marks: a row of steps for each, lit in the track's colour and white on a picked trig; on the MD,
+		// with its switch on, in grey, the pattern's steps that play for every track.
 		const auto& m = m_model;
 		const auto& hover = m.hover();
-		static const char* const names[] = {"Accent", "Slide", "Swing"};
+		static const char* const names[] = {"Accent", "Slide", "Swing", "Amp", "Filter", "LFO"};
 		for(const auto& item : m.items())
 		{
 			if(item.param != Model::g_marks)
@@ -917,7 +1124,7 @@ namespace mdJucePlugin
 					const auto hot = hover.kind == HitKind::Mark && hover.track == t && hover.step == s
 						&& hover.param == static_cast<int>(flag);
 					if(m.mark(t, s, flag))
-						_g.setColour(all ? rgb(g_soft, 0.8f) : rgb(m.trackColour(t), 0.85f));
+						_g.setColour(all ? rgb(g_soft, 0.8f) : m.isPicked(t, s) ? rgb(g_white, 0.9f) : rgb(m.trackColour(t), 0.85f));
 					else
 						_g.setColour(rgb(g_button, hot ? 1.0f : 0.6f));
 					_g.fillRoundedRectangle(c, 1.5f);
@@ -1099,6 +1306,22 @@ namespace mdJucePlugin
 				_g.fillRoundedRectangle(rect(r), 1.5f);
 			}
 
+			// Where notes dragged across would land.
+			if(const auto& move = m.movePreview(); move && move->tracks == 0)
+			{
+				for(const auto step : m.pickedSteps(t))
+				{
+					const auto r = m.noteRect(t, step);
+					if(r.empty())
+						continue;
+					const auto to = rect(r).translated(m.stepWidth() * static_cast<float>(move->steps), 0.0f);
+					_g.setColour(colour.withAlpha(0.35f));
+					_g.fillRoundedRectangle(to, 1.5f);
+					_g.setColour(colour);
+					_g.drawRoundedRectangle(to.reduced(0.5f), 1.5f, 1.0f);
+				}
+			}
+
 			// At the lane's end: the note under the pointer, or the selected notes'.
 			std::string label;
 			if(hotStep >= 0 && m.note(t, hotStep) == hover.param)
@@ -1127,7 +1350,7 @@ namespace mdJucePlugin
 			for(size_t i = 0; i < lanes.size(); ++i)
 				paintSlider(_g, m.sliderRect(t, static_cast<int>(i)), t, lanes[i], hot(lanes[i]));
 
-			// Its pages, in the column on the right.
+			// The pages shown, in the column on the right.
 			for(const auto& page : m.pages(t))
 			{
 				_g.setColour(juce::Colours::white.withAlpha(0.035f));
@@ -1141,9 +1364,9 @@ namespace mdJucePlugin
 	void SequencerView::paintSlider(juce::Graphics& _g, const Model::Rect& _r, const int _track, const int _param,
 		const bool _hot) const
 	{
-		// A slider after Dear ImGui's: a flat well filled from its start (from its middle for bipolar values) to the
-		// value, the parameter's name at its left and the value at its right. Over selected trigs it shows their
-		// values, filled from the lowest to the highest where they differ, in the track's colour where one is locked.
+		// A slider after Dear ImGui's: a flat well filled in its track's colour from its start (from its middle for
+		// bipolar values) to the value, the parameter's name at its left and the value at its right. Over selected trigs
+		// it shows their values, filled from the lowest to the highest where they differ.
 		const auto& m = m_model;
 		const auto r = rect(_r);
 		const auto st = m.sliderState(_track, _param);
@@ -1180,8 +1403,7 @@ namespace mdJucePlugin
 			well.addRoundedRectangle(r, radius);
 			_g.reduceClipRegion(well);
 			const auto colour = rgb(m.trackColour(_track));
-			_g.setColour(st.selected ? (st.locked ? colour.withAlpha(0.62f) : rgb(g_grey, 0.4f))
-				: rgb(_hot ? g_sliderFillHot : g_sliderFill));
+			_g.setColour(colour.withAlpha((_hot ? 0.54f : 0.38f) * (m.silent(_track) ? 0.45f : 1.0f)));
 			_g.fillRect(juce::Rectangle<float>::leftTopRightBottom(from, r.getY(), to, r.getBottom()));
 		}
 
@@ -1189,15 +1411,22 @@ namespace mdJucePlugin
 		constexpr auto size = 9.5f;
 		const auto value = st.lo >= 0 ? m.rangeText(_param, st.lo, st.hi) : std::string();
 		const auto inner = r.reduced(4.0f, 0.0f);
-		text(_g, value, inner, size, rgb(st.selected && !st.locked ? g_soft : g_bright), juce::Justification::centredRight);
+		text(_g, value, inner, size, rgb(g_bright), juce::Justification::centredRight);
 		const auto name = utf8(m.label(_track, _param));
 		const auto room = inner.getWidth() - juce::Font(size).getStringWidthFloat(utf8(value)) - 4.0f;
 		auto nameSize = size;
 		while(nameSize > 7.5f && juce::Font(nameSize).getStringWidthFloat(name) > room)
 			nameSize -= 0.5f;
+		const auto picked = m.isSliderPicked(_track, _param);
 		const auto lit = m.lit(_track, _param) || m.menuLit(_track);
 		text(_g, m.label(_track, _param), inner.withWidth(std::max(0.0f, room)), nameSize,
-			rgb(lit || _hot ? g_bright : g_label));
+			rgb(lit || _hot || picked ? g_white : g_soft));
+		// A picked slider is outlined in white.
+		if(picked)
+		{
+			_g.setColour(rgb(g_white));
+			_g.drawRoundedRectangle(r.expanded(1.5f), radius + 1.5f, 1.3f);
+		}
 	}
 
 	void SequencerView::paintOpenButton(juce::Graphics& _g) const
@@ -1249,8 +1478,8 @@ namespace mdJucePlugin
 		{
 			return hover.kind == HitKind::MenuToggle && hover.param == _param;
 		};
-		// A row toggles as a whole; its icon on the right shows whether the lane is shown.
-		const auto toggle = [&](const Model::Rect& _row, const bool _on, const bool _hot)
+		// A row toggles as a whole; its icon on the right shows whether its lane, or the marks, show.
+		const auto toggle = [&](const Model::Rect& _row, const bool _on, const bool _hot, const auto& _icon)
 		{
 			if(_hot)
 			{
@@ -1264,20 +1493,28 @@ namespace mdJucePlugin
 				_g.fillRoundedRectangle(rect(r), 3.0f);
 			}
 			_g.setColour(rgb(_on || _hot ? g_bright : g_faint));
-			laneIcon(_g, r.x + (r.w - 12.0f) / 2, r.y + (r.h - 12.0f) / 2);
+			_icon(_g, r.x + (r.w - 12.0f) / 2, r.y + (r.h - 12.0f) / 2);
 		};
+
+		// The marks, then a column per group, its rows their lanes.
+		const auto marks = m.menuMarks();
+		const auto marksOn = m.menuShowsMarks();
+		const auto marksHot = hover.kind == HitKind::MenuMarks;
+		toggle(marks, marksOn, marksHot, marksIcon);
+		textAt(_g, m.hasNotes() ? "Amp, filter, LFO, slide, swing" : "Accent, slide, swing", marks.x + 6.0f,
+			marks.y + 14.0f, 12.0f, rgb(marksHot ? g_bright : marksOn ? g_text : g_label));
 
 		const auto groups = m.groups();
 		for(const auto& column : m.menuColumns())
 		{
 			const auto& h = column.heading;
 			textAt(_g, groups[static_cast<size_t>(column.group)].name, h.row.x + 6.0f, h.row.y + 14.0f, 10.5f,
-				rgb(g_caption));
+				rgb(column.items.empty() ? g_off : g_caption));
 			for(const auto& item : column.items)
 			{
 				const auto hot = rowHot(item.param);
 				const auto on = m.menuShows(item.param);
-				toggle(item.row, on, hot);
+				toggle(item.row, on, hot, laneIcon);
 				const auto tracks = m.menuTracks();
 				if(std::any_of(tracks.begin(), tracks.end(), [&](const int _t) { return m.hasLocks(_t, item.param); }))
 				{
@@ -1379,17 +1616,10 @@ namespace mdJucePlugin
 		_g.setColour(rgb(g_label));
 		chevron(_g, picker.getRight() - 11.0f, cy, true);
 
-		// The length: a drag up or down sets it.
+		// The length, a field.
 		if(m.hasView())
-		{
-			const auto box = rect(m.lengthBox());
-			const auto hot = hover.kind == HitKind::Length;
-			_g.setColour(rgb(hot ? g_tabOn : g_well));
-			_g.fillRoundedRectangle(box, 4.0f);
-			const auto length = m_gesture == Gesture::Length ? m_lengthSent : m.steps();
-			text(_g, std::to_string(length) + " steps", box, 12.5f, rgb(hot ? g_bright : g_text),
-				juce::Justification::centred);
-		}
+			paintField(_g, m.lengthBox(), HitKind::Length, " steps",
+				std::to_string(m_gesture == Gesture::Length ? m_lengthSent : m.steps()), true);
 
 		// Showing another pattern than the machine's: the machine's, to go back to it.
 		if(const auto follow = m.followButton(); !follow.empty())
@@ -1472,7 +1702,8 @@ namespace mdJucePlugin
 
 	void SequencerView::onScroll(Rml::Event& _event)
 	{
-		if(!m_canvas || m_model.menuOpen() || m_model.patternsOpen() || m_gesture != Gesture::None
+		if(!m_canvas || m_model.menuOpen() || m_model.patternsOpen() || m_model.speedsOpen()
+			|| m_model.machinesTrack() >= 0 || m_model.coloursTrack() >= 0 || m_gesture != Gesture::None
 			|| m_model.maxScroll() <= 0)
 			return;
 		const auto size = m_canvas->GetBox().GetSize(Rml::BoxArea::Content);
@@ -1490,11 +1721,25 @@ namespace mdJucePlugin
 	void SequencerView::onMouseDown(Rml::Event& _event)
 	{
 		onMouseUp(false);
-		if(juceRmlUi::helper::getMouseButton(_event) != juceRmlUi::MouseButton::Left
-			|| juceRmlUi::helper::isContextMenu(_event))
-			return;
+		// A press anywhere sets what was typed, as leaving a field does.
+		endTyping(true);
 		float x, y;
-		if(!pointerToBoard(_event, x, y))
+		if(juceRmlUi::helper::getMouseButton(_event) == juceRmlUi::MouseButton::Right
+			|| juceRmlUi::helper::isContextMenu(_event))
+		{
+			// A right-click on a track's name opens its colours; anywhere else, the editor's own menu.
+			if(!pointerToBoard(_event, x, y))
+				return;
+			const auto hit = m_model.hitTest(x, y);
+			if(hit.kind != HitKind::Machine && hit.kind != HitKind::Name)
+				return;
+			m_model.openColours(hit.track);
+			m_model.setHover({});
+			repaint();
+			_event.StopPropagation();
+			return;
+		}
+		if(juceRmlUi::helper::getMouseButton(_event) != juceRmlUi::MouseButton::Left || !pointerToBoard(_event, x, y))
 			return;
 		const auto add = juceRmlUi::helper::getKeyModCtrl(_event) || juceRmlUi::helper::getKeyModCommand(_event);
 		const auto range = juceRmlUi::helper::getKeyModShift(_event);
@@ -1512,7 +1757,9 @@ namespace mdJucePlugin
 		case HitKind::MenuOutside:
 			m_model.closeMenu();
 			m_model.closePatterns();
+			m_model.closeSpeeds();
 			m_model.closeMachines();
+			m_model.closeColours();
 			m_model.setHover({});
 			break;
 		case HitKind::Launch:
@@ -1529,6 +1776,10 @@ namespace mdJucePlugin
 			m_model.setHover({});
 			if(const auto bridge = m_bridge.lock())
 				bridge->watchPattern(m_model.watchedPattern());
+			// Stopped, the machine takes the pattern shown, and its kit with it, so Play plays what the board shows.
+			// While playing, one pattern can be shown and edited while another is heard.
+			if(!m_model.playing())
+				launch(hit.pattern);
 			break;
 		case HitKind::Length:
 			// Up or down, a step at a time.
@@ -1540,10 +1791,21 @@ namespace mdJucePlugin
 		case HitKind::MenuToggle:
 			m_model.chooseParam(hit.param);
 			break;
+		case HitKind::MenuMarks:
+			m_model.chooseMarks();
+			break;
+		case HitKind::PageTab:
+			m_model.clickPage(hit.group, add);
+			break;
 		case HitKind::MenuInside:
 			break;
 		case HitKind::PlayButton:
+			// The button shows what it asked for at once, so the next press is the other one however soon it comes.
 			m_transport = m_model.playing() ? md::PanelControl::Stop : md::PanelControl::Play;
+			m_playAsked = m_transport == md::PanelControl::Play;
+			m_stopUntil = m_playAsked ? 0.0 : m_now + g_stopMilliseconds;
+			m_lastClockChange = m_playAsked ? m_now : -1e9;
+			m_model.setStep(-1, m_playAsked);
 			m_gesture = Gesture::Transport;
 			if(m_press)
 				m_press(m_transport, true);
@@ -1558,6 +1820,15 @@ namespace mdJucePlugin
 		case HitKind::RedoButton:
 			applyRestore(m_model.redo());
 			break;
+		case HitKind::SaveKit:
+			if(const auto bridge = m_bridge.lock(); bridge && m_model.kitUnsaved())
+				bridge->saveKit(m_model.kitNumber());
+			break;
+		case HitKind::AutoSave:
+			m_model.setAutoSaveKit(!m_model.autoSaveKit());
+			if(m_autoSaveKit)
+				m_autoSaveKit(m_model.autoSaveKit());
+			break;
 		case HitKind::Fold:
 			m_model.toggleTrack(hit.track, alt);
 			break;
@@ -1566,10 +1837,6 @@ namespace mdJucePlugin
 			m_model.setHover({});
 			break;
 		case HitKind::Name:
-			m_model.clickName(hit.track, add);
-			break;
-		case HitKind::Page:
-			m_model.togglePage(hit.track, hit.group);
 			break;
 		case HitKind::Mute:
 			m_model.clickMute(hit.track);
@@ -1589,6 +1856,7 @@ namespace mdJucePlugin
 			m_clickOnUp = m_model.isPicked(hit.track, hit.step);
 			if(!m_clickOnUp)
 				m_model.clickCell(hit.track, hit.step, add, range);
+			m_move = {};
 			m_noteMoves.clear();
 			for(const auto& p : m_model.picked())
 				if(const auto n = m_model.note(p.track, p.step); n >= 0)
@@ -1597,7 +1865,14 @@ namespace mdJucePlugin
 			m_model.setHover(hit);
 			break;
 		case HitKind::Speed:
-			send(m_model.speedEdit((m_model.speed() + 1) % m_model.speeds()));
+			m_model.openSpeeds();
+			m_model.setHover({});
+			break;
+		case HitKind::SpeedCell:
+			if(hit.param != m_model.speed())
+				send(m_model.speedEdit(hit.param));
+			m_model.closeSpeeds();
+			m_model.setHover({});
 			break;
 		case HitKind::Swing:
 		case HitKind::Accent:
@@ -1613,15 +1888,23 @@ namespace mdJucePlugin
 			m_model.setHover({});
 			break;
 		case HitKind::MachineCell:
-			if(m_assignMachine && hit.param != m_model.machineId(hit.track))
-				m_assignMachine(hit.track, hit.param);
+			if(hit.param != m_model.machineId(hit.track))
+			{
+				m_model.recordMachine(hit.track, hit.param);
+				putMachine({hit.track, hit.param, {}, false, {}, {}});
+			}
 			m_model.closeMachines();
+			m_model.setHover({});
+			break;
+		case HitKind::ColourCell:
+			m_model.setTrackColour(hit.track, hit.param < 0 ? 0 : Model::paletteColour(hit.param));
+			m_model.closeColours();
 			m_model.setHover({});
 			break;
 		case HitKind::Mark:
 			m_gesture = Gesture::Mark;
 			m_markTrack = hit.track;
-			m_markFlag = static_cast<md::RamFlag>(hit.param);
+			m_markFlag = static_cast<Model::Mark>(hit.param);
 			m_markOn = !m_model.mark(hit.track, hit.step, m_markFlag);
 			m_markLast = -1;
 			m_markSent = 0;
@@ -1630,15 +1913,17 @@ namespace mdJucePlugin
 		case HitKind::MarkAll:
 		{
 			// The panel's ALL: not a step to undo, as it changes no step.
-			const auto flag = static_cast<md::RamFlag>(hit.param);
+			const auto flag = static_cast<Model::Mark>(hit.param);
 			send(m_model.markAllEdit(flag, !m_model.markAll(flag)));
 			break;
 		}
 		case HitKind::Cell:
-			// A click acts when the button comes up. A drag from a selected trig moves the selection; from anywhere
-			// else, it sweeps a rectangle.
-			if(!add && !range && m_model.isPicked(hit.track, hit.step))
+			// A click acts when the button comes up. A drag from a trig moves it, with the rest of the selection if it
+			// is in it; from an empty step, or with Cmd or shift, it sweeps a rectangle.
+			if(!add && !range && m_model.trig(hit.track, hit.step))
 			{
+				if(!m_model.isPicked(hit.track, hit.step))
+					m_model.clickCell(hit.track, hit.step, false, false);
 				m_gesture = Gesture::Move;
 				m_move = {};
 				break;
@@ -1647,25 +1932,53 @@ namespace mdJucePlugin
 			m_sweepBase = add || range ? m_model.picked() : std::vector<Model::Trig>{};
 			break;
 		case HitKind::Slider:
+			// Cmd picks or drops the slider. Otherwise one not picked is picked alone, and a drag moves what is picked;
+			// a click on a picked one, without a drag, picks it alone once the button comes up.
+			if(add)
+			{
+				m_model.clickSlider(hit.track, hit.param, true);
+				break;
+			}
+			m_clickOnUp = m_model.isSliderPicked(hit.track, hit.param);
+			if(!m_clickOnUp)
+				m_model.clickSlider(hit.track, hit.param, false);
 			m_gesture = Gesture::Slider;
-			beginEdit(hit.param, m_model.sliderPlan(hit.track, hit.param));
+			if(m_machineCheck)
+				m_machineCheck->restored.undone = false;	// a setting changed from here on stays
+			beginEdit(m_model.sliderPlan(hit.track, hit.param));
 			m_model.setHover(hit);
 			break;
 		case HitKind::Lane:
 			m_gesture = Gesture::Lane;
-			beginEdit(hit.param, m_model.lanePlan(hit.track, hit.step, hit.param));
+			beginEdit(m_model.lanePlan(hit.track, hit.step, hit.param));
 			m_model.setHover(hit);
 			break;
 		case HitKind::None:
-			return;
+			// Beside the pages' sliders: the picked sliders are dropped. On the step numbers, under the tracks or
+			// anywhere else empty in the timeline: the picked trigs, and a drag sweeps from there.
+			if(x >= m_model.timelineWidth())
+			{
+				if(y >= m_model.rowsTop() && !m_model.pickedSliders().empty())
+				{
+					m_model.clearSliders();
+					repaint();
+				}
+				return;
+			}
+			if(y < Model::g_topBar || !m_model.hasView())
+				return;
+			m_gesture = Gesture::Sweep;
+			m_sweepBase = add || range ? m_model.picked() : std::vector<Model::Trig>{};
+			if(!add && !range)
+				m_model.clearSelection();
+			break;
 		}
 		// Not stopped here: RmlUi looks for a double click only on a mousedown that went on propagating.
 		repaint();
 	}
 
-	void SequencerView::beginEdit(const int _param, std::vector<Model::PlanRow> _plan)
+	void SequencerView::beginEdit(std::vector<Model::PlanRow> _plan)
 	{
-		m_editParam = _param;
 		m_plan = std::move(_plan);
 		m_sent.clear();
 		for(const auto& row : m_plan)
@@ -1683,8 +1996,8 @@ namespace mdJucePlugin
 				const auto v = std::clamp(row.kit + _delta, 0, static_cast<int>(Model::g_maxValue));
 				if(v != sent[0] && m_setKit)
 				{
-					m_model.recordKit(row.track, m_editParam, v);
-					m_setKit(row.track, m_editParam, v);
+					m_model.recordKit(row.track, row.param, v);
+					m_setKit(row.track, row.param, v);
 					sent[0] = v;
 				}
 				continue;
@@ -1693,9 +2006,9 @@ namespace mdJucePlugin
 			{
 				const auto v = std::clamp(row.start[k] + _delta, 0, static_cast<int>(Model::g_maxValue));
 				// A trig's first lock is sent even at its own value, so the lane shows it as locked.
-				if(v == sent[k] && m_model.lock(row.track, row.steps[k], m_editParam))
+				if(v == sent[k] && m_model.lock(row.track, row.steps[k], row.param))
 					continue;
-				if(const auto edit = m_model.lockEdit(row.track, row.steps[k], m_editParam, v))
+				if(const auto edit = m_model.lockEdit(row.track, row.steps[k], row.param, v))
 				{
 					submit(*edit);
 					sent[k] = v;
@@ -1718,7 +2031,8 @@ namespace mdJucePlugin
 			if(!m_moved && std::hypot(x - m_downX, y - m_downY) < 4.0f)
 				return;
 			m_moved = true;
-			m_model.sweep({m_downX, m_downY, x, y}, m_sweepBase, m_downAdd);
+			// Kept to the rows: over the step numbers it takes no track scrolled away under them.
+			m_model.sweep({m_downX, std::max(m_downY, m_model.rowsTop()), x, std::max(y, m_model.rowsTop())}, m_sweepBase);
 			repaint();
 			break;
 		case Gesture::Slider:
@@ -1742,9 +2056,18 @@ namespace mdJucePlugin
 		}
 		case Gesture::Note:
 		{
-			if(!m_moved && std::abs(m_downY - y) < 2.0f)
+			// Up and down the notes follow the pointer, a semitone at a time; across, whole steps, as a trig is moved,
+			// once the button comes up.
+			const auto across = x - m_downX;
+			const auto sideways = std::abs(across) >= 6.0f;
+			if(!m_moved && std::abs(m_downY - y) < 2.0f && !sideways)
 				return;
 			m_moved = true;
+			auto steps = sideways ? static_cast<int>(std::lround(across / m_model.stepWidth())) : 0;
+			auto tracks = 0;
+			m_model.clampMove(tracks, steps);
+			m_move = {tracks, steps, false};
+			m_model.setMovePreview(steps ? std::optional<Model::MovePreview>(m_move) : std::nullopt);
 			const auto delta = static_cast<int>(std::lround((m_downY - y) / Model::g_semitone));
 			for(auto& move : m_noteMoves)
 			{
@@ -1827,6 +2150,12 @@ namespace mdJucePlugin
 	{
 		const auto gesture = m_gesture;
 		m_gesture = Gesture::None;
+		// Only the click just ended can have made a trig the next press double-clicks.
+		if(_commit && gesture != Gesture::None)
+			m_made = {};
+		const auto typeOnUp = std::exchange(m_typeOnUp, HitKind::None);
+		const auto unmoved = (gesture == Gesture::Value && m_valueSent == m_valueStart)
+			|| (gesture == Gesture::Length && m_lengthSent == m_lengthStart);
 		switch(gesture)
 		{
 		case Gesture::Mark:
@@ -1852,24 +2181,49 @@ namespace mdJucePlugin
 		case Gesture::Sweep:
 			if(m_moved)
 				m_model.endSweep();
+			else if(m_downHit.kind == HitKind::None)
+				break;
 			else if(_commit && m_downHit.kind == HitKind::Note)
 			{
-				if(!m_downAdd && !m_downRange)
-					m_model.clearSelection();
+				// Off the notes, a click puts the step's note there, with a trig if it has none. As for a trig, nothing
+				// is picked after it.
+				if(!m_downRange)
+				{
+					submit(m_model.noteEdit(m_downHit.track, m_downHit.step, m_downHit.param));
+					made(m_downHit.track, m_downHit.step, m_downAdd);
+				}
+			}
+			else if(_commit && !m_downRange && !m_model.trig(m_downHit.track, m_downHit.step))
+			{
+				// On an empty step, a click makes a trig. The sliders go on turning the kit until a click of its own picks it.
+				submit(m_model.trigEdit(m_downHit.track, m_downHit.step, true));
+				made(m_downHit.track, m_downHit.step, m_downAdd);
 			}
 			else if(_commit)
 				m_model.clickCell(m_downHit.track, m_downHit.step, m_downAdd, m_downRange);
 			repaint();
 			break;
 		case Gesture::Note:
+			m_model.setMovePreview({});
 			if(!m_moved && _commit && m_clickOnUp)
 				m_model.clickCell(m_downHit.track, m_downHit.step, m_downAdd, m_downRange);
+			else if(m_moved && _commit && m_move.steps)
+			{
+				// The machine may not have shown the last note sent yet: the move takes the notes as sent.
+				for(const auto& move : m_noteMoves)
+					m_model.expectNote(move.trig.track, move.trig.step, move.sent);
+				submitAll(m_model.moveEdits(0, m_move.steps, false));
+			}
 			m_noteMoves.clear();
 			m_clickOnUp = false;
 			m_model.setHover({});
 			repaint();
 			break;
 		case Gesture::Slider:
+			if(!m_moved && _commit && m_clickOnUp)
+				m_model.clickSlider(m_downHit.track, m_downHit.param, false);
+			m_clickOnUp = false;
+			[[fallthrough]];
 		case Gesture::Lane:
 			m_plan.clear();
 			m_sent.clear();
@@ -1885,6 +2239,8 @@ namespace mdJucePlugin
 		}
 		// Whatever the gesture sent is one step to undo.
 		m_model.endChange();
+		if(_commit && unmoved && typeOnUp != HitKind::None)
+			beginTyping(typeOnUp);
 	}
 
 	void SequencerView::onDoubleClick(Rml::Event& _event)
@@ -1893,18 +2249,46 @@ namespace mdJucePlugin
 		if(!pointerToBoard(_event, x, y))
 			return;
 		const auto hit = m_model.hitTest(x, y);
+		const auto add = juceRmlUi::helper::getKeyModCtrl(_event) || juceRmlUi::helper::getKeyModCommand(_event);
 		switch(hit.kind)
 		{
+		case HitKind::Length:
+		case HitKind::Swing:
+		case HitKind::Accent:
+		case HitKind::Tempo:
+			// Typing starts when the button comes up, unless this press drags the value: so the event goes on, as
+			// RmlUi starts a drag only from a press that went on propagating.
+			m_typeOnUp = hit.kind;
+			return;
 		case HitKind::Cell:
-			// Adds a trig, or takes one away.
-			submit(m_model.trigEdit(hit.track, hit.step, !m_model.trig(hit.track, hit.step)));
+			// Takes a trig away; the one the double click's first click made stays and is picked, shown by the machine or not.
+			if(madeJustNow(hit.track, hit.step))
+			{
+				m_model.pickMade(hit.track, hit.step, add);
+				break;
+			}
+			if(m_model.trig(hit.track, hit.step))
+				submit(m_model.trigEdit(hit.track, hit.step, false));
+			else
+			{
+				submit(m_model.trigEdit(hit.track, hit.step, true));
+				made(hit.track, hit.step, false);
+			}
 			break;
 		case HitKind::Note:
 			// On a note, takes its trig away; elsewhere, puts the step's note there, with a trig if it has none.
+			if(madeJustNow(hit.track, hit.step))
+			{
+				m_model.pickMade(hit.track, hit.step, add);
+				break;
+			}
 			if(m_model.note(hit.track, hit.step) == hit.param)
 				submit(m_model.trigEdit(hit.track, hit.step, false));
 			else
+			{
 				submit(m_model.noteEdit(hit.track, hit.step, hit.param));
+				made(hit.track, hit.step, false);
+			}
 			break;
 		case HitKind::Lane:
 			// Clears the lock on the trigs a drag here would move.
@@ -1913,9 +2297,9 @@ namespace mdJucePlugin
 					submit(*edit);
 			break;
 		case HitKind::Slider:
-			// Clears the lock on the selected trigs of each track the slider reaches.
-			for(const auto& t : m_model.sliderUnlocks(hit.track, hit.param))
-				if(const auto edit = m_model.unlockEdit(t.track, t.step, hit.param))
+			// Clears the lock on the selected trigs of each slider a drag here would move.
+			for(const auto& [t, param] : m_model.sliderUnlocks(hit.track, hit.param))
+				if(const auto edit = m_model.unlockEdit(t.track, t.step, param))
 					submit(*edit);
 			break;
 		default:
@@ -1931,6 +2315,98 @@ namespace mdJucePlugin
 		_event.StopPropagation();
 	}
 
+	void SequencerView::made(const int _track, const int _step, const bool _add)
+	{
+		// With Cmd it joins what is picked.
+		if(_add)
+			m_model.pickMade(_track, _step, true);
+		else
+			m_model.trigMade(_track, _step);
+		m_made = {_track, _step, juce::Time::getMillisecondCounterHiRes()};
+	}
+
+	bool SequencerView::madeJustNow(const int _track, const int _step) const
+	{
+		return m_made.track == _track && m_made.step == _step
+			&& juce::Time::getMillisecondCounterHiRes() - m_made.at < 600.0;
+	}
+
+	void SequencerView::beginTyping(const HitKind _kind)
+	{
+		m_typing = Typing{_kind, {}};
+		m_model.setHover({});
+		repaint();
+	}
+
+	void SequencerView::endTyping(const bool _keep)
+	{
+		if(!m_typing)
+			return;
+		const auto typing = *m_typing;
+		m_typing.reset();
+		repaint();
+		const auto tenths = tenthsOf(typing.text);
+		if(!_keep || !tenths || !m_model.hasView())
+			return;
+		// Each kept to what the machine takes.
+		const auto whole = *tenths / 10;
+		switch(typing.kind)
+		{
+		case HitKind::Length:
+			submit(m_model.lengthEdit(whole));
+			m_model.endChange();
+			break;
+		case HitKind::Swing:
+			send(m_model.swingEdit(whole));
+			break;
+		case HitKind::Accent:
+			send(m_model.accentEdit(whole));
+			break;
+		case HitKind::Tempo:
+			if(m_setTempo)
+				m_setTempo((std::clamp(*tenths, 300, 3000) * 24 + 5) / 10);
+			break;
+		default:
+			break;
+		}
+	}
+
+	void SequencerView::typeKey(Rml::Event& _event)
+	{
+		// Digits, a point in the tempo, Backspace; Return sets the value, Escape leaves it as it was.
+		const auto key = juceRmlUi::helper::getKeyIdentifier(_event);
+		if(juceRmlUi::helper::getKeyModCommand(_event) || juceRmlUi::helper::getKeyModCtrl(_event))
+			return;
+		auto& text = m_typing->text;
+		char c = 0;
+		if(!juceRmlUi::helper::getKeyModShift(_event))
+		{
+			if(key >= Rml::Input::KI_0 && key <= Rml::Input::KI_9)
+				c = static_cast<char>('0' + (key - Rml::Input::KI_0));
+			else if(key >= Rml::Input::KI_NUMPAD0 && key <= Rml::Input::KI_NUMPAD9)
+				c = static_cast<char>('0' + (key - Rml::Input::KI_NUMPAD0));
+			else if((key == Rml::Input::KI_OEM_PERIOD || key == Rml::Input::KI_DECIMAL)
+				&& m_typing->kind == HitKind::Tempo && text.find('.') == std::string::npos)
+				c = '.';
+		}
+		if(c)
+		{
+			if(text.size() < 6)
+				text += c;
+			repaint();
+		}
+		else if(key == Rml::Input::KI_BACK)
+		{
+			if(!text.empty())
+				text.pop_back();
+			repaint();
+		}
+		else if(key == Rml::Input::KI_RETURN || key == Rml::Input::KI_NUMPADENTER)
+			endTyping(true);
+		else if(key == Rml::Input::KI_ESCAPE)
+			endTyping(false);
+	}
+
 	void SequencerView::submit(const md::RamEdit& _edit)
 	{
 		m_model.recordEdit(_edit);
@@ -1939,7 +2415,7 @@ namespace mdJucePlugin
 
 	void SequencerView::send(const md::RamEdit& _edit)
 	{
-		// A full queue drops the edit; the published pattern shows what landed.
+		// The queue holds a whole pattern's worth; full, it drops the edit, and the published pattern shows what landed.
 		if(const auto bridge = m_bridge.lock())
 			(void)bridge->submit(_edit);
 	}
@@ -1977,8 +2453,50 @@ namespace mdJucePlugin
 		repaint();
 	}
 
+	void SequencerView::putMachine(Model::MachineRestore&& _machine)
+	{
+		// The settings go right behind the machine, so nothing plays with the ones it comes with.
+		if(m_assignMachine)
+			m_assignMachine(_machine.track, _machine.machine);
+		if(m_sendKit && !_machine.sets.empty())
+			m_sendKit(_machine.sets);
+		m_machineCheck = MachineCheck{std::move(_machine), m_now, m_now + g_machineTimeoutMilliseconds, 0};
+	}
+
+	void SequencerView::checkMachine(const double _now)
+	{
+		auto& check = *m_machineCheck;
+		if(m_model.machineId(check.restored.track) != check.restored.machine)
+		{
+			if(_now >= check.until)
+				m_machineCheck.reset();
+			return;
+		}
+		if(_now - check.sentAt < g_kitSettleMilliseconds)
+			return;
+		if(m_sendKit && check.passes < g_kitRepairs)
+		{
+			if(const auto repairs = m_model.kitRepairs(check.restored); !repairs.empty())
+			{
+				m_sendKit(repairs);
+				check.sentAt = _now;
+				++check.passes;
+				return;
+			}
+		}
+		m_machineCheck.reset();
+		if(m_kitMoved)
+			m_kitMoved(m_model.view().kit);
+	}
+
 	void SequencerView::applyRestore(const Model::Restore& _restore)
 	{
+		m_made = {};	// taken away again, a click makes it anew
+		// As for a slider.
+		if(m_machineCheck && !_restore.kits.empty())
+			m_machineCheck->restored.undone = false;
+		if(_restore.machine)
+			putMachine(Model::MachineRestore(*_restore.machine));
 		for(const auto& edit : _restore.edits)
 			send(edit);
 		for(const auto& k : _restore.kits)
@@ -1990,8 +2508,18 @@ namespace mdJucePlugin
 	void SequencerView::onKeyDown(Rml::Event& _event)
 	{
 		// Cmd+Z undoes, Cmd+Shift+Z redoes (Ctrl on Windows and Linux, where Ctrl+Y redoes too). Cmd+C, X and V copy,
-		// cut and paste the selected trigs; Delete or Backspace takes them away.
-		if(!m_open || m_gesture != Gesture::None || m_model.menuOpen())
+		// cut and paste the selected trigs; Delete or Backspace takes them away. Escape drops the picked trigs and
+		// sliders.
+		if(!m_open)
+			return;
+		// A field being typed into takes every key.
+		if(m_typing)
+		{
+			typeKey(_event);
+			_event.StopPropagation();
+			return;
+		}
+		if(m_gesture != Gesture::None || m_model.menuOpen())
 			return;
 		const auto key = juceRmlUi::helper::getKeyIdentifier(_event);
 		const auto command = juceRmlUi::helper::getKeyModCommand(_event) || juceRmlUi::helper::getKeyModCtrl(_event);
@@ -2014,6 +2542,12 @@ namespace mdJucePlugin
 			submitAll(m_model.pasteEdits());
 		else if(!command && (key == Rml::Input::KI_DELETE || key == Rml::Input::KI_BACK) && !m_model.picked().empty())
 			submitAll(m_model.deleteEdits());
+		else if(!command && key == Rml::Input::KI_ESCAPE && (!m_model.picked().empty() || !m_model.pickedSliders().empty()))
+		{
+			m_model.clearSelection();
+			m_model.clearSliders();
+			repaint();
+		}
 		else
 			return;
 		_event.StopPropagation();

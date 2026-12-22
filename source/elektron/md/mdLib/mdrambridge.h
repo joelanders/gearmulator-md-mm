@@ -57,6 +57,11 @@ namespace md
 		uint32_t workingKit, kitName, kitNameBytes;	// the kit the sequencer plays with
 		uint32_t kitParams, kitParamStride, kitParamCount;	// parameter p of track t at kitParams + t * stride + p
 		uint32_t kitMachines, kitMachineBytes;	// big-endian machine id per track
+		// The working kit's number, and the saved kits: kitBytes from kitData in the working kit are kitBytes in the
+		// table at savedKits, one after another.
+		uint32_t kitNumber, kitData, kitBytes, savedKits;
+		int kits;
+		uint32_t kitLfos, kitLfoStride, kitEffects;	// MD: each track's LFO, and the master effects; zero on the MM
 		// The track mutes, global as on the machine: the MD's are a big-endian 16-bit mask, bit t for track t; the MM's
 		// a byte per track, muteStride apart, nonzero for muted.
 		uint32_t mutes, muteStride;
@@ -123,9 +128,15 @@ namespace md
 	// The working kit: each track's machine and its parameters' own values, the ones a trig without a lock plays.
 	struct RamKitView
 	{
+		int number = -1;		// 0-based, the saved kit it was loaded from or last saved as
+		bool unsaved = false;	// it plays differently from that one; only in a published view
 		std::array<char, 17> name{};
 		std::array<uint16_t, 16> machines{};
 		std::array<std::array<uint8_t, 64>, 16> params{};	// by lock parameter number; 0xff where the kit has none
+		// MD: each LFO's track, parameter, two shapes and update mode, and eight parameters each of the gate box, the
+		// rhythm echo, the EQ and the dynamics. All zero on the MM, which has them among the parameters.
+		std::array<std::array<uint8_t, 5>, 16> lfos{};
+		std::array<uint8_t, 32> effects{};
 	};
 
 	struct RamPatternView
@@ -139,6 +150,7 @@ namespace md
 		RamKitView kit;
 		uint16_t mutes = 0;	// the machine's track mutes, bit t for track t: global, not the pattern's
 		uint32_t block = 0;
+		uint64_t samples = 0;	// the machine had run since the bridge began: its own time, which stops when it does
 		// Accent, slide and swing by RamFlag: each track's own, and on the MD a pattern-wide mask of each that plays
 		// for every track while its "all" switch (the panel's ALL) is on. effectiveFlags() gives what a track plays.
 		std::array<std::array<uint64_t, 16>, 3> flags{};
@@ -210,8 +222,15 @@ namespace md
 	public:
 		static constexpr int g_watchNone = -2;
 		static constexpr int g_watchPlaying = -1;
-		static constexpr uint32_t g_queueSize = 256;
+		// Room for a whole pattern moved or pasted at once, every trig with its locks and flags; a block takes at most
+		// g_editsPerBlock of them, so the audio thread's work stays bounded, and the rest wait for the next.
+		static constexpr uint32_t g_queueSize = 16384;
+		static constexpr uint32_t g_editsPerBlock = 256;
 		static constexpr int g_minLength = 2;
+		// The working kit is compared with its saved one this often, and only saved once it and its number have been
+		// still for so long: the firmware loads a kit well within a millisecond, so never halfway through.
+		static constexpr uint32_t g_kitLookSamples = g_samplerate / 100;
+		static constexpr uint32_t g_kitStillSamples = g_samplerate / 20;
 
 		explicit RamBridge(MachineModel _model);
 
@@ -222,6 +241,9 @@ namespace md
 		RamPlayState readPlay(RamBridgeMemory& _mem) const;
 		void readPattern(RamBridgeMemory& _mem, int _pattern, RamPatternView& _out) const;
 		void readKit(RamBridgeMemory& _mem, RamKitView& _out) const;
+		// Whether the working kit plays differently from its saved one. The name has no say: the firmware gives an empty
+		// kit one as it loads it.
+		bool isKitUnsaved(RamBridgeMemory& _mem) const;
 		uint16_t readMutes(RamBridgeMemory& _mem) const;
 		RamEditResult setTrig(RamBridgeMemory& _mem, int _pattern, int _track, int _step, bool _on, uint8_t _note = 0x30);
 		RamEditResult setLock(RamBridgeMemory& _mem, int _pattern, int _track, int _param, int _step, uint8_t _value);
@@ -245,6 +267,8 @@ namespace md
 		// record's, not the copies the sequencer plays the loaded pattern from.
 		RamEditResult setScale(RamBridgeMemory& _mem, int _pattern, int _scale);
 		RamEditResult setMmTrig(RamBridgeMemory& _mem, int _pattern, int _track, int _step, RamMmTrig _block, bool _on);
+		// As holding the step's trig and pressing Right on the panel: only the note changes. A step takes one if it has
+		// a trig of any kind, a trigless one or a part placed alone included, as the panel gives it.
 		RamEditResult setNote(RamBridgeMemory& _mem, int _pattern, int _track, int _step, uint8_t _note);
 		uint16_t readTempo(RamBridgeMemory& _mem) const;
 		// The MD keeps swing as (percent - 50) * 16384 / 50, rounded; the MM as percent - 50.
@@ -257,17 +281,22 @@ namespace md
 		std::vector<uint8_t> readPatternBytes(RamBridgeMemory& _mem, int _pattern) const;
 		void writePatternBytes(RamBridgeMemory& _mem, int _pattern, const std::vector<uint8_t>& _bytes);
 
-		// Any one producer thread.
+		// Any one producer thread. False when the queue is full.
 		bool submit(const RamEdit& _edit);
 		// g_watchNone (default) publishes no pattern, g_watchPlaying the one being played.
 		void watchPattern(const int _pattern) { m_watch.store(_pattern, std::memory_order_relaxed); }
 
-		// Emulation thread, once per block, with the running image's fingerprint. On another image queued edits are
-		// refused and nothing is read. With _ready false (firmware still booting, or a project state restore
+		// Emulation thread, once per block of _samples, with the running image's fingerprint. On another image queued
+		// edits are refused and nothing is read. With _ready false (firmware still booting, or a project state restore
 		// pending) queued edits are kept and nothing is published.
-		void service(RamBridgeMemory& _mem, uint64_t _firmware, bool _ready);
+		void service(RamBridgeMemory& _mem, uint64_t _firmware, bool _ready, uint32_t _samples);
 
 		// Any thread.
+		// Saves the working kit over its saved one, as SAVE KIT does, if it is still kit _number once it can be. A SysEx
+		// save names its kit too, but the machine may have loaded another by the time it arrives.
+		void saveKit(const int _number) { m_saveKit.store(_number, std::memory_order_relaxed); }
+		// While on, the working kit is saved whenever it has changed and been still.
+		void setAutoSaveKit(const bool _on) { m_autoSaveKit.store(_on, std::memory_order_relaxed); }
 		// False until the first block, and whenever the running image is not the one this map was made on.
 		bool isAvailable() const { return m_available.load(std::memory_order_relaxed); }
 		RamPlayState latestPlay() const;
@@ -298,9 +327,12 @@ namespace md
 		template<typename F> void forEachStepWord(int _pattern, F&& _f) const;
 		void growScale(RamBridgeMemory& _mem, int _pattern, int _scale);
 		void readFields(RamBridgeMemory& _mem, int _pattern, RamPatternView& _out) const;
+		uint32_t savedKit(int _number) const { return m_layout.savedKits + static_cast<uint32_t>(_number) * m_layout.kitBytes; }
+		bool isKitName(uint32_t _offset) const;		// by the offset in the kit's data
+		void serviceKit(RamBridgeMemory& _mem, uint32_t _samples);
 
 		const RamBridgeLayout& m_layout;
-		std::array<RamEdit, g_queueSize> m_queue{};
+		std::vector<RamEdit> m_queue = std::vector<RamEdit>(g_queueSize);
 		std::atomic<uint32_t> m_head{0};
 		std::atomic<uint32_t> m_tail{0};
 		std::atomic<uint64_t> m_play{0};
@@ -309,6 +341,15 @@ namespace md
 		std::atomic<uint32_t> m_refused{0};
 		std::atomic<int> m_watch{g_watchNone};
 		std::atomic<bool> m_available{false};
+		std::atomic<int> m_saveKit{-1};
+		std::atomic<bool> m_autoSaveKit{false};
+		// Emulation thread: the working kit as last looked at.
+		std::vector<uint8_t> m_kitData;
+		int m_kitNumber = -1;
+		bool m_kitUnsaved = false;
+		uint64_t m_samples = 0;		// serviced
+		uint32_t m_kitLook = 0;		// samples since that look
+		uint32_t m_kitStill = 0;	// samples it had been the same for
 		mutable std::mutex m_viewMutex;	// the emulation thread only ever try_locks it
 		RamPatternView m_view;
 		RamPatternView m_scratch;

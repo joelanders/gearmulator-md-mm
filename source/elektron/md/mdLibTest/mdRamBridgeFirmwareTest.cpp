@@ -16,7 +16,10 @@
 //   leave identical pattern bytes;
 // - an accented step plays louder, a swung step plays late, and an MM off trig ends a held note;
 // - tempo, machine and kit by SysEx: the tempo and kit take at once, an assigned machine plays, while a machine id
-//   written into the working kit does not change the sound.
+//   written into the working kit does not change the sound;
+// - the kit saved through the bridge leaves the bytes SAVE KIT leaves, and while kits change under playing patterns
+//   and a sound is being changed, no kit is saved over another.
+#include "mdLib/mdautomation.h"
 #include "mdLib/mddevice.h"
 #include "mdLib/mdmidiprotocol.h"
 #include "mdLib/mdpanel.h"
@@ -1174,6 +1177,63 @@ namespace
 			<< static_cast<int>(note) << ": identical bytes\n";
 	}
 
+	// A trigless trig (FUNCTION + trig twice) and a filter trig alone (trig select on filter), each given a note by
+	// holding its trig and pressing Right; then the same through the bridge: identical bytes. The note changes and
+	// nothing else: the trigless trig keeps the note trig alone, filter gets none.
+	void testMmTriglessPanel(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		using Kind = md::RamEdit::Kind;
+		const auto original = bridge.readPatternBytes(mem, 0);
+		clearPattern(_m);
+		bridge.setScale(mem, 0, 0);
+		_m.press(PanelControl::Play);
+		_m.untilStep(1);
+		_m.press(PanelControl::Stop);
+		_m.press(PanelControl::Record);
+		_m.press(PanelControl::Track1);
+		_m.press(PanelControl::Trigger1);	// a full trig before them
+		_m.seconds(0.2);
+		const auto start = bridge.readPatternBytes(mem, 0);
+		_m.hold(PanelControl::Function); _m.press(PanelControl::Trigger5); _m.press(PanelControl::Trigger5); _m.release();
+		_m.press(PanelControl::TrigSelect);
+		_m.press(PanelControl::TrigSelect);	// filter trigs only
+		_m.press(PanelControl::Trigger9);
+		_m.press(PanelControl::TrigSelect);
+		_m.press(PanelControl::TrigSelect);	// back to full trigs
+		_m.hold(PanelControl::Trigger5); _m.press(PanelControl::Right); _m.release();
+		_m.hold(PanelControl::Trigger9); _m.press(PanelControl::Right); _m.release();
+		_m.press(PanelControl::Record);
+		_m.seconds(0.3);
+		const auto panel = bridge.readPatternBytes(mem, 0);
+		static md::RamPatternView view;
+		bridge.readPattern(mem, 0, view);
+		const auto bit = [&](const md::RamMmTrig _block, const int _step)
+		{
+			return (view.mmTrigs[static_cast<size_t>(_block)][0] >> _step & 1) != 0;
+		};
+		const auto n5 = view.notes[0][4];
+		const auto n9 = view.notes[0][8];
+		require(n5 != 0xff && n9 != 0xff, "holding the trig and pressing Right gave no note");
+		require(bit(md::RamMmTrig::Note, 4) && !bit(md::RamMmTrig::Amp, 4) && !bit(md::RamMmTrig::Filter, 4)
+			&& !bit(md::RamMmTrig::Lfo, 4) && !bit(md::RamMmTrig::Off, 4), "step 5 is not a trigless trig");
+		require(bit(md::RamMmTrig::Filter, 8) && !bit(md::RamMmTrig::Note, 8) && !bit(md::RamMmTrig::Amp, 8),
+			"step 9 is not filter alone");
+
+		bridge.writePatternBytes(mem, 0, start);
+		submitAll(_m, {
+			fieldEdit(Kind::MmTrig, 0, 4, static_cast<int>(md::RamMmTrig::Note), 0),
+			fieldEdit(Kind::MmTrig, 0, 8, static_cast<int>(md::RamMmTrig::Filter), 0),
+			fieldEdit(Kind::Note, 0, 4, 0, n5),
+			fieldEdit(Kind::Note, 0, 8, 0, n9)});
+		const auto viaBridge = bridge.readPatternBytes(mem, 0);
+		require(viaBridge == panel, "trigless and filter notes differ from the panel's:" + firstDiffs(panel, viaBridge));
+		bridge.writePatternBytes(mem, 0, original);
+		std::cout << "  trigless trig and filter alone given notes " << static_cast<int>(n5) << " and "
+			<< static_cast<int>(n9) << ": identical bytes\n";
+	}
+
 	// Track 1 alone with trigs on steps 5 and 9, step 9 accented at full amount: step 9 plays louder.
 	void testMdAccentAudio(Machine& _m)
 	{
@@ -1471,6 +1531,115 @@ namespace
 		require(zero == before, "LOAD KIT 1 did not bring back the first kit");
 	}
 
+	void testSaveKit(Machine& _m)
+	{
+		auto& bridge = _m.bridge();
+		auto mem = _m.memory();
+		const auto model = _m.model();
+		const auto& l = bridge.layout();
+		constexpr uint8_t track = 1, param = 1;
+		const auto saved = [&](const int _kit)
+		{
+			std::vector<uint8_t> bytes(l.kitBytes);
+			for(uint32_t i = 0; i < l.kitBytes; ++i)
+				bytes[i] = mem.read8(l.savedKits + static_cast<uint32_t>(_kit) * l.kitBytes + i);
+			return bytes;
+		};
+		const auto number = [&] { return static_cast<int>(mem.read8(l.kitNumber)); };
+		const auto value = [&] { return mem.read8(l.workingKit + l.kitParams + track * l.kitParamStride + param); };
+		const auto turn = [&](const uint8_t _value)
+		{
+			const auto cc = md::automation::encodeParameterChange(model, {0, track, param, _value}, 0);
+			require(cc.has_value(), "no controller for the parameter");
+			synthLib::SMidiEvent e(synthLib::MidiEventSource::Host, (*cc)[0], (*cc)[1], (*cc)[2]);
+			require(_m.hardware().sendMidi(e), "controller rejected");
+			_m.seconds(0.02);
+		};
+		const auto select = [&](const int _pattern) { sendSysex(_m, md::midiProtocol::selectPattern(model, _pattern)); };
+
+		// Every pattern brings its kit as it was saved.
+		std::vector<std::vector<uint8_t>> kits;
+		for(int k = 0; k < l.kits; ++k)
+			kits.push_back(saved(k));
+		for(const int p : {40, 21, 8, 0})
+		{
+			select(p);
+			require(!bridge.isKitUnsaved(mem), "pattern " + std::to_string(p + 1) + " loaded a kit unlike its saved one");
+		}
+		const auto home = number();
+		const auto own = value();
+		const auto changed = static_cast<uint8_t>(own > 64 ? own - 30 : own + 30);
+
+		// The machine's own SAVE KIT, then the same change saved through the bridge.
+		turn(changed);
+		require(value() == changed && bridge.isKitUnsaved(mem), "the change is not in the working kit");
+		sendSysex(_m, command(model, {0x59, static_cast<uint8_t>(home)}));
+		require(!bridge.isKitUnsaved(mem), "SAVE KIT left something unsaved");
+		const auto machineSaved = saved(home);
+		turn(own);
+		sendSysex(_m, command(model, {0x59, static_cast<uint8_t>(home)}));
+		require(saved(home) == kits[static_cast<size_t>(home)], "the first kit is not back");
+		turn(changed);
+		bridge.saveKit(home);
+		_m.seconds(0.1);
+		require(saved(home) == machineSaved, "the bridge saved another kit than SAVE KIT:"
+			+ firstDiffs(saved(home), machineSaved));
+		select(21);
+		require(number() != home, "pattern 22 has the first one's kit");
+		select(0);
+		require(number() == home && value() == changed, "the saved change did not come back");
+		turn(own);
+		bridge.saveKit(home);
+		_m.seconds(0.1);
+		require(saved(home) == kits[static_cast<size_t>(home)], "the first kit is not back");
+
+		// Playing one pattern after another, a sound changed all the way through and saved by itself: a kit may differ
+		// from what it was in that one parameter, and in nothing else.
+		bridge.setAutoSaveKit(true);
+		_m.press(PanelControl::Play);
+		int next = 0, changes = 0, sent = 0;
+		for(const int p : {8, 21, 40})
+		{
+			synthLib::SMidiEvent e(synthLib::MidiEventSource::Host);
+			const auto body = md::midiProtocol::selectPattern(model, p);
+			e.sysex.push_back(0xf0);
+			e.sysex.insert(e.sysex.end(), body.begin(), body.end());
+			e.sysex.push_back(0xf7);
+			require(_m.hardware().sendMidi(e), "SysEx rejected");
+			const auto from = number();
+			for(int waited = 0; number() == from; ++waited)
+			{
+				require(waited < 200, "the machine did not take the next pattern");
+				turn(static_cast<uint8_t>(10 + next++ % 100));
+				++sent;
+				_m.seconds(0.05 + 0.007 * (next % 7));
+			}
+			++changes;
+		}
+		_m.press(PanelControl::Stop);
+		_m.seconds(0.2);
+		bridge.setAutoSaveKit(false);
+		require(!bridge.isKitUnsaved(mem), "the last change was not saved by itself");
+		const auto at = l.kitParams + track * l.kitParamStride + param - l.kitData;
+		int touched = 0;
+		for(int k = 0; k < l.kits; ++k)
+		{
+			auto now = saved(k);
+			touched += now != kits[static_cast<size_t>(k)] ? 1 : 0;
+			now[at] = kits[static_cast<size_t>(k)][at];
+			require(now == kits[static_cast<size_t>(k)], "kit " + std::to_string(k + 1) + " was saved over with another:"
+				+ firstDiffs(now, kits[static_cast<size_t>(k)]));
+		}
+		require(touched >= changes, "the kits played were not saved");
+		std::cout << "  kits: saved as SAVE KIT does; " << changes << " kit changes while playing and " << sent
+			<< " changes to a sound, " << touched << " kits saved by themselves, none over another\n";
+		for(int k = 0; k < l.kits; ++k)
+			for(uint32_t i = 0; i < l.kitBytes; ++i)
+				mem.write8(l.savedKits + static_cast<uint32_t>(k) * l.kitBytes + i, kits[static_cast<size_t>(k)][i]);
+		select(1);
+		select(0);
+	}
+
 	void testFields(Machine& _m)
 	{
 		if(_m.model() == md::MachineModel::Machinedrum)
@@ -1483,12 +1652,14 @@ namespace
 		else
 		{
 			testMmPanel(_m);
+			testMmTriglessPanel(_m);
 			testMmOffAudio(_m);
 		}
 		testSwingAudio(_m);
 		testSysexTempo(_m);
 		testSysexMachine(_m);
 		testSysexKit(_m);
+		testSaveKit(_m);
 	}
 
 	bool run(const md::MachineModel _model, const char* _env, const Script& _script, const char* _name)

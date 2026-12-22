@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -55,6 +56,12 @@ namespace mdJucePlugin
 		using SetTempo = std::function<void(int _bpmTimes24)>;
 		// Puts a machine (its kit id) on a track.
 		using AssignMachine = std::function<void(int _track, int _machine)>;
+		// Sends kit settings whatever the plugin's parameters say they are: a machine put on a track has moved them.
+		using SendKit = std::function<void(const std::vector<SequencerModel::KitSet>& _sets)>;
+		// The kit as the machine has it, for the plugin's parameters to follow.
+		using KitMoved = std::function<void(const md::RamKitView& _kit)>;
+		// The switch for saving the kit by itself was turned.
+		using AutoSaveKit = std::function<void(bool _on)>;
 
 		SequencerView(md::MachineModel _model, Rml::Element& _body, Press _press, Close _close, Open _open,
 			SetKit _setKit, SetMute _setMute);
@@ -63,9 +70,21 @@ namespace mdJucePlugin
 		void setSelectPattern(SelectPattern _select) { m_selectPattern = std::move(_select); }
 		void setSetTempo(SetTempo _set) { m_setTempo = std::move(_set); }
 		void setAssignMachine(AssignMachine _assign) { m_assignMachine = std::move(_assign); }
+		void setSendKit(SendKit _send, KitMoved _moved)
+		{
+			m_sendKit = std::move(_send);
+			m_kitMoved = std::move(_moved);
+		}
+		void setAutoSaveKit(bool _on, AutoSaveKit _turned)
+		{
+			m_model.setAutoSaveKit(_on);
+			m_autoSaveKit = std::move(_turned);
+		}
 
 		bool isOpen() const { return m_open; }
 		void setOpen(bool _open);
+		// A value is being typed into one of the bar's fields: the computer keyboard types, rather than plays.
+		bool isTyping() const { return m_typing.has_value(); }
 
 		// Presentation timer: the bridge, re-read under the device lock each tick, may be null. While the board is
 		// closed it only shows the panel's button to it, once the bridge runs.
@@ -81,11 +100,21 @@ namespace mdJucePlugin
 		void paintTopBar(juce::Graphics& _g) const;
 		void paintRuler(juce::Graphics& _g) const;
 		void paintRows(juce::Graphics& _g) const;
-		void paintPageToggles(juce::Graphics& _g, int _track) const;	// -1: the ruler's, for every track
 		void paintLanes(juce::Graphics& _g) const;
 		void paintMarks(juce::Graphics& _g) const;
 		void paintMachines(juce::Graphics& _g) const;
 		void paintValueBoxes(juce::Graphics& _g) const;
+		// A value's field: _label, then _value (or _value, then _label), the label greyed; or what is being typed.
+		void paintField(juce::Graphics& _g, const SequencerModel::Rect& _r, SequencerModel::HitKind _kind,
+			const std::string& _label, const std::string& _value, bool _valueFirst) const;
+		void paintSpeeds(juce::Graphics& _g) const;
+		void paintColours(juce::Graphics& _g) const;
+		void beginTyping(SequencerModel::HitKind _kind);
+		void endTyping(bool _keep);	// _keep: the value typed is set
+		void typeKey(Rml::Event& _event);
+		// A trig made by a click: the double click that click began leaves it be.
+		void made(int _track, int _step, bool _add);
+		bool madeJustNow(int _track, int _step) const;
 		void markTo(int _step);	// a drag across a mark's row sets each step it passes as the first
 		void paintNotes(juce::Graphics& _g) const;
 		void paintSliders(juce::Graphics& _g) const;
@@ -111,7 +140,7 @@ namespace mdJucePlugin
 		void onMouseMove(const Rml::Event& _event);
 		void onScroll(Rml::Event& _event);
 		void setHover(const SequencerModel::Hit& _hit);
-		void beginEdit(int _param, std::vector<SequencerModel::PlanRow> _plan);
+		void beginEdit(std::vector<SequencerModel::PlanRow> _plan);
 		void applyEdit(int _delta);
 		void submit(const md::RamEdit& _edit);
 		void repaint();
@@ -120,11 +149,11 @@ namespace mdJucePlugin
 		{
 			None,
 			Transport,	// the play button is held
-			Sweep,		// on a step: a click, or a drag that sweeps a rectangle of trigs
+			Sweep,		// on an empty step or beside the steps: a click, or a drag that sweeps a rectangle of trigs
 			Lane,		// a lock lane: the trigs it moves follow the pointer
 			Slider,		// a slider: the selected trigs' locks on each track it reaches, or the kit's value
-			Note,		// a note: the selected notes follow the pointer, a semitone at a time
-			Move,		// a selected trig: a click, or a drag that moves the selection (alt: copies it)
+			Note,		// a note: the selected notes follow the pointer, a semitone at a time, and move across by steps
+			Move,		// a trig: a click, or a drag that moves the selection (alt: copies it)
 			Length,		// the pattern's length: up or down, a step at a time
 			Mark,		// a mark's row: each step passed takes the first one's new state
 			Value		// swing, accent or the tempo: up or down
@@ -140,6 +169,20 @@ namespace mdJucePlugin
 		SelectPattern m_selectPattern;
 		SetTempo m_setTempo;
 		AssignMachine m_assignMachine;
+		AutoSaveKit m_autoSaveKit;
+		SendKit m_sendKit;
+		KitMoved m_kitMoved;
+		// A machine on its way to a track, until the kit has it and, undone, is as it was.
+		struct MachineCheck
+		{
+			SequencerModel::MachineRestore restored;
+			double sentAt = 0;
+			double until = 0;
+			int passes = 0;
+		};
+		std::optional<MachineCheck> m_machineCheck;
+		void putMachine(SequencerModel::MachineRestore&& _machine);
+		void checkMachine(double _now);
 		SequencerModel::HitKind m_valueKind = SequencerModel::HitKind::None;	// Gesture::Value: swing, accent or tempo
 		int m_valueStart = 0;
 		int m_valueSent = 0;
@@ -153,12 +196,15 @@ namespace mdJucePlugin
 		md::RamPatternView m_latest;
 		bool m_open = false;
 		uint32_t m_lastBlock = 0;
+		uint64_t m_viewSamples = 0;	// the machine's time then
 		uint8_t m_lastClock = 0;
 		double m_lastClockChange = -1e9;
+		bool m_playAsked = false;	// the play button was pressed and the clock has not moved yet
+		double m_stopUntil = 0;	// the clock's moves up to here are from before Stop
 
 		Gesture m_gesture = Gesture::None;
 		int m_markTrack = -1;
-		md::RamFlag m_markFlag = md::RamFlag::Accent;
+		SequencerModel::Mark m_markFlag = SequencerModel::Mark::Accent;
 		bool m_markOn = false;
 		int m_markLast = -1;
 		uint64_t m_markSent = 0;	// the steps this drag has set
@@ -170,7 +216,6 @@ namespace mdJucePlugin
 		bool m_downAdd = false;
 		bool m_downRange = false;
 		std::vector<SequencerModel::Trig> m_sweepBase;
-		int m_editParam = -1;
 		std::vector<SequencerModel::PlanRow> m_plan;
 		std::vector<std::vector<int>> m_sent;	// per plan row: the last value sent per step, or the kit's
 		struct NoteMove
@@ -183,13 +228,29 @@ namespace mdJucePlugin
 		SequencerModel::MovePreview m_move;
 		double m_lockFlashUntil = 0;	// a paste or move refused for want of lock rows: the count shows red till then
 		bool m_lockFlash = false;
-		bool m_clickOnUp = false;	// a note already selected: a click without a drag picks it alone
+		bool m_clickOnUp = false;	// a note or slider already picked: a click without a drag picks it alone
+		struct Typing
+		{
+			SequencerModel::HitKind kind = SequencerModel::HitKind::None;
+			std::string text;
+		};
+		std::optional<Typing> m_typing;
+		SequencerModel::HitKind m_typeOnUp = SequencerModel::HitKind::None;	// a double-click on a field types into it, if the button comes up unmoved
+		struct Made
+		{
+			int track = -1;
+			int step = -1;
+			double at = 0;
+		};
+		Made m_made;
 		int m_lengthStart = 0;
 		int m_lengthSent = 0;
 		double m_now = 0;
 		double m_cuedAt = 0;
 		bool m_blink = false;	// a cued pattern's triangle, lit or not
 		int m_commandedMutes = -1;	// the mutes last sent to the machine, or what it has when none are on the way
-		double m_mutesSentAt = 0;
+		uint32_t m_mutesSentBlock = 0;	// the view's as they were sent
+		std::optional<uint64_t> m_mutesSince;	// the machine's time in the first view after that
+		bool tickMutes();	// true if the mutes shown may have changed
 	};
 }

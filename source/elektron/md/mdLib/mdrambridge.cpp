@@ -12,7 +12,7 @@ namespace md
 		// steps 33-64. Trigs and lock masks are big-endian 32-bit words, one per track. Lock values sit in 64 rows of
 		// 32 steps in each record: at +0x96 in the first, at +0x4c in the second. The working kit has the layout of a
 		// kit dump, header bytes included: name at +0x0a, 24 parameters per track at +0x1a, 32-bit machine ids at
-		// +0x1aa.
+		// +0x1aa. The header has the kit's number; the 64 saved kits, without one, are at 0x1008ca.
 		// Accent, slide and swing: the pattern-wide masks at +0x80 (steps 33-64 at +0x40 in the second record), then
 		// the swing amount; accent amount, length, tempo multiplier and scale from +0x90. Each track's own masks, and
 		// the switches that say whether the pattern-wide ones play instead, are in 0xcc-byte entries at 0x16bdc0, with
@@ -29,6 +29,8 @@ namespace md
 			0x100000, 0x0a, 16,
 			0x1a, 24, 24,
 			0x1aa, 4,
+			0x100008, 0x0a, 0x460, 0x1008ca, 64,
+			0x1ea, 36, 0x42a,
 			0x28b34a, 0,
 			0x80, 0x40,
 			0x16bdc0, 0xcc, 0x84c,
@@ -39,6 +41,7 @@ namespace md
 		// 13 blocks of six big-endian 64-bit words; lock masks are 8 bytes per track with parameter p at bit (p & 7)
 		// of byte (p >> 3); lock values are 62 rows of 64 steps at +0x557, with a row count at +0x556. The working kit
 		// is its decoded dump too: 72 parameters per track at +0x11, numbered as locks are, and machine ids at +0x1c1.
+		// Its number is five bytes before it, and the 128 saved kits are at 0x10059c.
 		// Slide and swing are trig blocks; the swing amount (percent - 50) is at +0x270 and double tempo at +0x425. The
 		// sequencer runs at the tempo in main RAM; a SysEx tempo change leaves the stored copy at 0x100002 behind.
 		const RamBridgeLayout g_monomachine{
@@ -52,6 +55,8 @@ namespace md
 			0x100028, 0, 11,
 			0x11, 72, 64,
 			0x1c1, 1,
+			0x100023, 0, 0x2ba, 0x10059c, 128,
+			0, 0, 0,
 			0x1fff3f, 4,
 			0, 0,
 			0, 0, 0,
@@ -111,7 +116,7 @@ namespace md
 		m_uc.write8(_addr, _value);
 	}
 
-	RamBridge::RamBridge(const MachineModel _model) : m_layout(layoutFor(_model))
+	RamBridge::RamBridge(const MachineModel _model) : m_layout(layoutFor(_model)), m_kitData(m_layout.kitBytes)
 	{
 	}
 
@@ -669,7 +674,13 @@ namespace md
 			return RamEditResult::OutOfRange;
 		const auto addr = record(_pattern) + m_layout.notes + static_cast<uint32_t>(_track * 64 + _step);
 		if(_mem.read8(addr) == g_unlocked)
-			return RamEditResult::NoChange;
+		{
+			uint64_t trigs = 0;
+			for(const auto block : {RamMmTrig::Amp, RamMmTrig::Filter, RamMmTrig::Lfo, RamMmTrig::Note})
+				trigs |= read64(_mem, mmBlock(_pattern, block, _track), 0);
+			if((trigs >> _step & 1) == 0)
+				return RamEditResult::NoChange;
+		}
 		return result(put8(_mem, addr, _note));
 	}
 
@@ -804,6 +815,7 @@ namespace md
 	void RamBridge::readKit(RamBridgeMemory& _mem, RamKitView& _out) const
 	{
 		const auto kit = m_layout.workingKit;
+		_out.number = _mem.read8(m_layout.kitNumber);
 		_out.name.fill(0);
 		for(uint32_t i = 0; i < m_layout.kitNameBytes && i + 1 < _out.name.size(); ++i)
 		{
@@ -826,10 +838,70 @@ namespace md
 			_out.machines[static_cast<size_t>(t)] = static_cast<uint16_t>(machine);
 			for(uint32_t p = 0; p < m_layout.kitParamCount && p < params.size(); ++p)
 				params[p] = _mem.read8(kit + m_layout.kitParams + track * m_layout.kitParamStride + p);
+			if(!m_layout.kitLfos)
+				continue;
+			auto& lfo = _out.lfos[static_cast<size_t>(t)];
+			for(uint32_t i = 0; i < lfo.size(); ++i)
+				lfo[i] = _mem.read8(kit + m_layout.kitLfos + track * m_layout.kitLfoStride + i);
 		}
+		if(m_layout.kitEffects)
+			for(uint32_t i = 0; i < _out.effects.size(); ++i)
+				_out.effects[i] = _mem.read8(kit + m_layout.kitEffects + i);
 	}
 
-	void RamBridge::service(RamBridgeMemory& _mem, const uint64_t _firmware, const bool _ready)
+	bool RamBridge::isKitName(const uint32_t _offset) const
+	{
+		const auto at = _offset + m_layout.kitData;
+		return at >= m_layout.kitName && at < m_layout.kitName + m_layout.kitNameBytes;
+	}
+
+	bool RamBridge::isKitUnsaved(RamBridgeMemory& _mem) const
+	{
+		const int number = _mem.read8(m_layout.kitNumber);
+		if(number >= m_layout.kits)
+			return false;
+		for(uint32_t i = 0; i < m_layout.kitBytes; ++i)
+			if(!isKitName(i) && _mem.read8(m_layout.workingKit + m_layout.kitData + i) != _mem.read8(savedKit(number) + i))
+				return true;
+		return false;
+	}
+
+	void RamBridge::serviceKit(RamBridgeMemory& _mem, const uint32_t _samples)
+	{
+		const auto autoSave = m_autoSaveKit.load(std::memory_order_relaxed);
+		if(!autoSave && m_saveKit.load(std::memory_order_relaxed) < 0
+			&& m_watch.load(std::memory_order_relaxed) == g_watchNone)
+		{
+			m_kitLook = m_kitStill = 0;
+			return;
+		}
+		m_kitLook += _samples;
+		if(m_kitLook < g_kitLookSamples)
+			return;
+
+		const int number = _mem.read8(m_layout.kitNumber);
+		bool same = number == m_kitNumber;
+		for(uint32_t i = 0; i < m_layout.kitBytes; ++i)
+		{
+			const auto value = _mem.read8(m_layout.workingKit + m_layout.kitData + i);
+			same &= m_kitData[i] == value;
+			m_kitData[i] = value;
+		}
+		m_kitStill = same ? std::min(m_kitStill + m_kitLook, g_kitStillSamples) : 0;
+		m_kitLook = 0;
+		m_kitNumber = number;
+		m_kitUnsaved = isKitUnsaved(_mem);
+		if(m_kitStill < g_kitStillSamples)
+			return;
+		const auto asked = m_saveKit.exchange(-1, std::memory_order_relaxed);
+		if(!m_kitUnsaved || (!autoSave && asked != number))
+			return;
+		for(uint32_t i = 0; i < m_layout.kitBytes; ++i)
+			put8(_mem, savedKit(number) + i, m_kitData[i]);
+		m_kitUnsaved = false;
+	}
+
+	void RamBridge::service(RamBridgeMemory& _mem, const uint64_t _firmware, const bool _ready, const uint32_t _samples)
 	{
 		const bool available = _firmware == m_layout.firmware;
 		m_available.store(available, std::memory_order_relaxed);
@@ -838,7 +910,7 @@ namespace md
 
 		auto head = m_head.load(std::memory_order_relaxed);
 		const auto tail = m_tail.load(std::memory_order_acquire);
-		for(; head != tail; ++head)
+		for(uint32_t taken = 0; head != tail && taken < g_editsPerBlock; ++head, ++taken)
 		{
 			const auto result = available ? apply(_mem, m_queue[head % g_queueSize]) : RamEditResult::WrongFirmware;
 			auto& counter = result == RamEditResult::Ok || result == RamEditResult::NoChange ? m_applied : m_refused;
@@ -854,14 +926,19 @@ namespace md
 		m_play.store(uint64_t{play.pattern} | next << 8 | uint64_t{play.step} << 16 | uint64_t{play.songRow} << 24
 			| uint64_t{play.clock} << 32 | uint64_t{block & 0xffffff} << 40, std::memory_order_release);
 
+		m_samples += _samples;
+		serviceKit(_mem, _samples);
+
 		const auto watch = m_watch.load(std::memory_order_relaxed);
 		if(watch == g_watchNone)
 			return;
 		readPattern(_mem, watch == g_watchPlaying ? play.pattern : watch, m_scratch);
 		readKit(_mem, m_scratch.kit);
+		m_scratch.kit.unsaved = m_kitUnsaved && m_kitNumber == m_scratch.kit.number;
 		m_scratch.mutes = readMutes(_mem);
 		m_scratch.tempo = readTempo(_mem);
 		m_scratch.block = block;
+		m_scratch.samples = m_samples;
 		// Never wait for the UI: if it is copying the last view, skip this block's publish.
 		if(m_viewMutex.try_lock())
 		{

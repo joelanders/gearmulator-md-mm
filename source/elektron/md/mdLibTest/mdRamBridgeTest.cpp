@@ -1,6 +1,6 @@
 // Unit test for md::RamBridge's lock-row bookkeeping, pattern lengths, its cross-thread queue and the accent, slide,
-// swing, scale and MM trig and note fields, on a plain byte array instead of emulated RAM. mdRamBridgeFirmwareTest
-// checks the same rules against the real firmware.
+// swing, scale and MM trig and note fields, and saving the kit, on a plain byte array instead of emulated RAM.
+// mdRamBridgeFirmwareTest checks the same rules against the real firmware.
 #include "mdLib/mdrambridge.h"
 
 #include <atomic>
@@ -193,9 +193,13 @@ namespace
 		for(uint32_t i = 0; i < md::RamBridge::g_queueSize; ++i)
 			require(viaQueue.submit(edit), "submit within capacity");
 		require(!viaQueue.submit(edit), "submit past capacity");
-		viaQueue.service(queued, l.firmware, false);
+		viaQueue.service(queued, l.firmware, false, 256);
 		require(viaQueue.appliedCount() == 0, "not ready: edits wait");
-		viaQueue.service(queued, l.firmware, true);
+		// A block takes so many of them, and the blocks after it the rest.
+		viaQueue.service(queued, l.firmware, true, 256);
+		require(viaQueue.appliedCount() == md::RamBridge::g_editsPerBlock, "one block's share applied");
+		for(uint32_t i = md::RamBridge::g_editsPerBlock; i < md::RamBridge::g_queueSize; i += md::RamBridge::g_editsPerBlock)
+			viaQueue.service(queued, l.firmware, true, 256);
 		require(viaQueue.appliedCount() == md::RamBridge::g_queueSize, "all applied");
 		viaCalls.apply(direct, edit);
 		require(viaQueue.isAvailable(), "available on the mapped image");
@@ -209,12 +213,12 @@ namespace
 			const auto block = viaQueue.latestPlay().block;
 			for(int i = 0; i < 3; ++i)
 				require(viaQueue.submit(edit), "submit on another image");
-			viaQueue.service(other, l.firmware ^ 1, true);
+			viaQueue.service(other, l.firmware ^ 1, true, 256);
 			require(!viaQueue.isAvailable(), "unavailable on another image");
 			require(viaQueue.refusedCount() == refused + 3, "edits refused on another image");
 			require(other.m_bytes == before, "another image's memory untouched");
 			require(viaQueue.latestPlay().block == block, "nothing published on another image");
-			viaQueue.service(queued, l.firmware, true);
+			viaQueue.service(queued, l.firmware, true, 256);
 			require(viaQueue.isAvailable(), "available again on the mapped image");
 		}
 
@@ -241,7 +245,7 @@ namespace
 		});
 		const auto before = viaQueue.appliedCount() + viaQueue.refusedCount();
 		while(!done || viaQueue.appliedCount() + viaQueue.refusedCount() - before < static_cast<uint32_t>(count))
-			viaQueue.service(queued, l.firmware, true);
+			viaQueue.service(queued, l.firmware, true, 256);
 		producer.join();
 		for(int i = 0; i < count; ++i)
 			viaCalls.apply(direct, make(i));
@@ -255,7 +259,7 @@ namespace
 		viaQueue.watchPattern(md::RamBridge::g_watchPlaying);
 		md::RamPatternView view;
 		require(!viaQueue.latestPattern(view), "nothing published before a watch");
-		viaQueue.service(queued, l.firmware, true);
+		viaQueue.service(queued, l.firmware, true, 256);
 		const auto play = viaQueue.latestPlay();
 		require(play.pattern == 7 && play.step == 12 && play.songRow == 3 && play.clock == 200, "play state");
 		require(viaQueue.latestPattern(view) && view.pattern == 7, "the playing pattern is published");
@@ -332,6 +336,23 @@ namespace
 			require(bridge.setNote(mem, p, 3, 8, 0x40) == Result::Ok && mem.read8(base + l.notes + 3 * 64 + 8) == 0x40,
 				"MM note");
 			require(bridge.setNote(mem, p, 3, 8, 128) == Result::OutOfRange, "MM note 128");
+			// A trigless trig, the note trig alone, and filter alone take a note too; nothing else changes.
+			require(bridge.setMmTrig(mem, p, 3, 10, md::RamMmTrig::Note, true) == Result::Ok
+				&& bridge.setMmTrig(mem, p, 3, 12, md::RamMmTrig::Filter, true) == Result::Ok, "MM trigless and filter");
+			const auto triglessBefore = bridge.readPatternBytes(mem, p);
+			require(bridge.setNote(mem, p, 3, 10, 0x30) == Result::Ok && bridge.setNote(mem, p, 3, 12, 0x31) == Result::Ok,
+				"MM note on trigless and filter trigs");
+			const auto triglessAfter = bridge.readPatternBytes(mem, p);
+			int changed = 0;
+			for(size_t i = 0; i < triglessBefore.size(); ++i)
+				changed += triglessBefore[i] != triglessAfter[i] ? 1 : 0;
+			require(changed == 2 && mem.read8(base + l.notes + 3 * 64 + 10) == 0x30
+				&& mem.read8(base + l.notes + 3 * 64 + 12) == 0x31, "only the two notes change");
+			require(bridge.setMmTrig(mem, p, 3, 10, md::RamMmTrig::Note, false) == Result::Ok
+				&& bridge.setMmTrig(mem, p, 3, 12, md::RamMmTrig::Filter, false) == Result::Ok
+				&& bridge.setNote(mem, p, 3, 10, 0xff) == Result::OutOfRange, "MM trigless and filter cleared");
+			mem.write8(base + l.notes + 3 * 64 + 10, 0xff);
+			mem.write8(base + l.notes + 3 * 64 + 12, 0xff);
 
 			bridge.readPattern(mem, p, view);
 			require(view.flags[1][2] == bits({5}) && view.flags[2][5] == bits({63}), "MM flags read back");
@@ -590,6 +611,101 @@ namespace
 
 }
 
+namespace
+{
+	// The working kit is saved over the one it came from, and over no other: only once it has been still, and only while
+	// it is still the kit that was asked for.
+	void testSaveKit(const md::MachineModel _model)
+	{
+		FakeMemory mem;
+		md::RamBridge bridge(_model);
+		const auto& l = bridge.layout();
+		const auto working = l.workingKit + l.kitData;
+		const auto saved = [&](const int _kit) { return l.savedKits + static_cast<uint32_t>(_kit) * l.kitBytes; };
+		const auto load = [&](const int _kit)
+		{
+			mem.write8(l.kitNumber, static_cast<uint8_t>(_kit));
+			for(uint32_t i = 0; i < l.kitBytes; ++i)
+				mem.write8(working + i, mem.read8(saved(_kit) + i));
+		};
+		for(int k = 0; k < l.kits; ++k)
+			for(uint32_t i = 0; i < l.kitBytes; ++i)
+				mem.write8(saved(k) + i, static_cast<uint8_t>((i * 7 + static_cast<uint32_t>(k) * 13) & 0x7f));
+		const auto param = l.workingKit + l.kitParams + 3;
+		const auto savedParam = [&](const int _kit) { return mem.read8(saved(_kit) + l.kitParams + 3 - l.kitData); };
+		constexpr uint32_t block = 256;
+		const auto run = [&](const uint32_t _samples)
+		{
+			for(uint32_t n = 0; n < _samples; n += block)
+				bridge.service(mem, l.firmware, true, block);
+		};
+		constexpr auto still = md::RamBridge::g_kitStillSamples + 4 * md::RamBridge::g_kitLookSamples;
+		md::RamPatternView view;
+		const auto unsaved = [&]
+		{
+			require(bridge.latestPattern(view), "no view");
+			return view.kit.unsaved;
+		};
+		bridge.watchPattern(0);
+
+		load(5);
+		run(still);
+		require(!unsaved() && view.kit.number == 5 && !bridge.isKitUnsaved(mem), "a kit just loaded has nothing to save");
+		mem.write8(l.workingKit + l.kitName, 'Z');
+		run(still);
+		require(!unsaved(), "a name alone is nothing to save");
+		mem.write8(param, 99);
+		run(still);
+		require(unsaved() && bridge.isKitUnsaved(mem) && savedParam(5) != 99, "a change shows, and waits to be saved");
+
+		// Asked for, all of it is saved, name included, and the kits beside it are left alone.
+		const auto before = mem.m_bytes;
+		bridge.saveKit(5);
+		run(still);
+		require(!unsaved() && savedParam(5) == 99 && mem.read8(saved(5) + l.kitName - l.kitData) == 'Z', "kit saved");
+		for(size_t i = 0; i < before.size(); ++i)
+			require(before[i] == mem.m_bytes[i] || (i >= saved(5) && i < saved(6)), "saving a kit wrote elsewhere");
+
+		// Another kit loaded before it could be saved: neither is touched, then or later.
+		mem.write8(param, 98);
+		bridge.saveKit(5);
+		run(block);
+		load(6);
+		mem.write8(param, 97);
+		run(still);
+		const auto six = savedParam(6);
+		require(savedParam(5) == 99 && six != 97 && unsaved(), "a save asked for one kit reached another");
+		load(5);
+		mem.write8(param, 96);
+		run(still);
+		require(savedParam(5) == 99, "a save out of date was kept");
+
+		// By itself: not while it keeps changing, then once it is still, and with nobody watching a pattern too.
+		bridge.setAutoSaveKit(true);
+		bridge.watchPattern(md::RamBridge::g_watchNone);
+		for(int i = 0; i < 100; ++i)
+		{
+			mem.write8(param, static_cast<uint8_t>(20 + i % 50));
+			run(2 * md::RamBridge::g_kitLookSamples);
+			require(savedParam(5) == 99, "saved while still changing");
+		}
+		mem.write8(param, 42);
+		run(still);
+		require(savedParam(5) == 42 && savedParam(6) == six, "not saved by itself");
+		bridge.setAutoSaveKit(false);
+		mem.write8(param, 43);
+		run(still);
+		require(savedParam(5) == 42, "saved by itself while off");
+
+		// A number past the kits there are, as in a machine starting up: nothing to save it over.
+		mem.write8(l.kitNumber, static_cast<uint8_t>(l.kits));
+		bridge.setAutoSaveKit(true);
+		const auto odd = mem.m_bytes;
+		run(still);
+		require(mem.m_bytes == odd && !bridge.isKitUnsaved(mem), "a kit with no number saved");
+	}
+}
+
 int main()
 {
 	try
@@ -602,6 +718,7 @@ int main()
 			testFields(model);
 			testScale(model);
 			testFieldEdits(model);
+			testSaveKit(model);
 		}
 		std::cout << "mdRamBridgeTest: PASS\n";
 		return 0;
